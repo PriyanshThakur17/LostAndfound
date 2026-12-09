@@ -7,6 +7,7 @@ import Items from './pages/Items';
 import ReportLost from './pages/ReportLost';
 import ReportFound from './pages/ReportFound';
 import ItemDetails from './pages/ItemDetails';
+import MyClaims from './pages/MyClaims';
 import Auth from './pages/Auth';
 
 /**
@@ -36,6 +37,14 @@ const App = () => {
             element={
               <ProtectedRoute>
                 <ReportFound />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/my-claims"
+            element={
+              <ProtectedRoute>
+                <MyClaims />
               </ProtectedRoute>
             }
           />

@@ -11,9 +11,10 @@ import { CATEGORY_ICONS } from '../data/sampleItems';
 const ItemCard = ({ item }) => {
   const navigate = useNavigate();
 
-  // Consistent identifier support (MongoDB `_id` primary, fallback to `id`)
-  const itemId = item._id || item.id;
-  const { type, title, category, location, date, image, status } = item;
+  // Consistent identifier & signed image URL support
+  const itemId = item.id || item._id;
+  const { type, title, category, location, date, status } = item;
+  const displayImage = item.imageUrl || item.image || '';
 
   // Category icon fallback
   const categoryIcon = CATEGORY_ICONS[category] || '📦';
@@ -38,10 +39,10 @@ const ItemCard = ({ item }) => {
   return (
     <article className="item-card">
       <div className="item-card__image-wrapper">
-        {image ? (
+        {displayImage ? (
           <img
             className="item-card__image"
-            src={image}
+            src={displayImage}
             alt={title}
             onError={(e) => {
               // Gracefully handle broken remote images

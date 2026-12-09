@@ -19,6 +19,9 @@ import rateLimit from 'express-rate-limit';
 import { validateEnv, getEnv } from './config/env.js';
 import { connectDB, checkDatabaseHealth } from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
+import itemRoutes from './routes/itemRoutes.js';
+import claimRoutes from './routes/claimRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -105,10 +108,12 @@ export function createApp() {
   // Mounted API routes (Parth foundation & auth)
   app.use('/api/auth', authRoutes);
 
-  // Handover placeholders for Pukhraj & Asnsh:
-  // app.use('/api/items', itemRoutes);           // Pukhraj (Items + Supabase Storage)
-  // app.use('/api/claims', claimRoutes);         // Pukhraj (Claims + Resend Alerts)
-  // app.use('/api/notifications', notifRoutes);  // Pukhraj (Automated Alerts)
+  // Mounted API routes (Pukhraj — items, claims & notifications)
+  app.use('/api/items', itemRoutes);
+  app.use('/api/claims', claimRoutes);
+  app.use('/api/notifications', notificationRoutes);
+
+  // Handover placeholder for Asnsh:
   // app.use('/api/admin', adminRoutes);          // Asnsh (Admin Dashboard & AI Matching)
 
   // Unknown API route handler + centralized error handler

@@ -38,6 +38,139 @@ model Profile {
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
+  items          Item[]         @relation("ReportedItems")
+  claims         Claim[]        @relation("SubmittedClaims")
+  reviewedClaims Claim[]        @relation("ReviewedClaims")
+  notifications  Notification[]
+
   @@index([role])
   @@map("profiles")
+}
+
+// =============================================================================
+// Member 2 (Pukhraj) — Item Reports, Claims, Notifications & Base Match Model
+// =============================================================================
+
+enum ItemType {
+  lost
+  found
+}
+
+enum ItemStatus {
+  Open
+  Claimed
+  Archived
+}
+
+enum ClaimStatus {
+  Pending
+  Approved
+  Rejected
+}
+
+enum MatchStatus {
+  Pending
+  Confirmed
+  Dismissed
+}
+
+model Item {
+  id          String     @id @default(uuid()) @db.Uuid
+  type        ItemType
+  title       String
+  category    String
+  description String
+  location    String
+  date        DateTime
+  imagePath   String?    @map("image_path")
+  status      ItemStatus @default(Open)
+  createdById String     @map("created_by_id") @db.Uuid
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  createdBy            Profile          @relation("ReportedItems", fields: [createdById], references: [id], onDelete: Cascade)
+  claims               Claim[]
+  notifications        Notification[]   @relation("NotificationItem")
+  matchedNotifications Notification[]   @relation("NotificationMatchedItem")
+  lostMatches          LostFoundMatch[] @relation("LostMatches")
+  foundMatches         LostFoundMatch[] @relation("FoundMatches")
+
+  @@index([type])
+  @@index([category])
+  @@index([status])
+  @@index([createdById])
+  @@index([date])
+  @@map("items")
+}
+
+model Claim {
+  id                  String      @id @default(uuid()) @db.Uuid
+  itemId              String      @map("item_id") @db.Uuid
+  claimantId          String      @map("claimant_id") @db.Uuid
+  claimType           String      @map("claim_type")
+  verificationAnswers Json        @map("verification_answers")
+  status              ClaimStatus @default(Pending)
+  reviewedById        String?     @map("reviewed_by_id") @db.Uuid
+  reviewNotes         String?     @map("review_notes")
+  reviewedAt          DateTime?   @map("reviewed_at")
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
+
+  item          Item           @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  claimant      Profile        @relation("SubmittedClaims", fields: [claimantId], references: [id], onDelete: Cascade)
+  reviewedBy    Profile?       @relation("ReviewedClaims", fields: [reviewedById], references: [id], onDelete: SetNull)
+  notifications Notification[]
+
+  @@unique([itemId, claimantId])
+  @@index([itemId])
+  @@index([claimantId])
+  @@index([status])
+  @@index([reviewedById])
+  @@map("claims")
+}
+
+model Notification {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  type          String
+  title         String
+  message       String
+  itemId        String?   @map("item_id") @db.Uuid
+  matchedItemId String?   @map("matched_item_id") @db.Uuid
+  claimId       String?   @map("claim_id") @db.Uuid
+  dedupeKey     String?   @map("dedupe_key")
+  isRead        Boolean   @default(false) @map("is_read")
+  readAt        DateTime? @map("read_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  user        Profile @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item        Item?   @relation("NotificationItem", fields: [itemId], references: [id], onDelete: Cascade)
+  matchedItem Item?   @relation("NotificationMatchedItem", fields: [matchedItemId], references: [id], onDelete: Cascade)
+  claim       Claim?  @relation(fields: [claimId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([itemId])
+  @@index([claimId])
+  @@map("notifications")
+}
+
+model LostFoundMatch {
+  id          String      @id @default(uuid()) @db.Uuid
+  lostItemId  String      @map("lost_item_id") @db.Uuid
+  foundItemId String      @map("found_item_id") @db.Uuid
+  matchScore  Float       @default(0) @map("match_score")
+  matchStatus MatchStatus @default(Pending) @map("match_status")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  lostItem  Item @relation("LostMatches", fields: [lostItemId], references: [id], onDelete: Cascade)
+  foundItem Item @relation("FoundMatches", fields: [foundItemId], references: [id], onDelete: Cascade)
+
+  @@unique([lostItemId, foundItemId])
+  @@index([lostItemId])
+  @@index([foundItemId])
+  @@index([matchStatus])
+  @@map("lost_found_matches")
 }

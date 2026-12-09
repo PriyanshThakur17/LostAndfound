@@ -104,10 +104,10 @@ export const fetchHealth = async () => {
 };
 
 // =============================================================================
-// Items & Claims API Interface (To be implemented on PostgreSQL by Pukhraj)
+// Items, Claims & Notifications API (Pukhraj — Member 2)
 // =============================================================================
 
-export const getItems = async (params = {}) => {
+function buildItemQueryParams(params = {}) {
   const cleanParams = {};
   if (params.type && params.type !== 'all') cleanParams.type = params.type;
   if (params.category && params.category !== 'all') cleanParams.category = params.category;
@@ -117,12 +117,31 @@ export const getItems = async (params = {}) => {
   const searchQuery = params.search || params.q;
   if (searchQuery && searchQuery.trim() !== '') {
     cleanParams.search = searchQuery.trim();
-    cleanParams.q = searchQuery.trim();
   }
   if (params.sort) cleanParams.sort = params.sort;
+  if (params.page) cleanParams.page = params.page;
+  if (params.limit) cleanParams.limit = params.limit;
 
+  return cleanParams;
+}
+
+export const getItemsPaginated = async (params = {}) => {
+  const cleanParams = buildItemQueryParams(params);
   const response = await api.get('/items', { params: cleanParams });
-  return response.data?.data || response.data || [];
+  return {
+    items: response.data?.data || [],
+    pagination: response.data?.pagination || {
+      page: 1,
+      limit: 24,
+      total: (response.data?.data || []).length,
+      totalPages: 1,
+    },
+  };
+};
+
+export const getItems = async (params = {}) => {
+  const { items } = await getItemsPaginated(params);
+  return items;
 };
 
 export const getItemById = async (id) => {
@@ -133,9 +152,23 @@ export const getItemById = async (id) => {
 
 export const createItem = async (itemData) => {
   const isFormData = typeof FormData !== 'undefined' && itemData instanceof FormData;
-  const config = isFormData ? { headers: { 'Content-Type': 'multipart/form-data' } } : {};
+  const config = isFormData ? { headers: { 'Content-Type': undefined } } : {};
   const response = await api.post('/items', itemData, config);
   return response.data?.data || response.data || null;
+};
+
+export const updateItem = async (id, itemData) => {
+  if (!id) throw new Error('Item ID is required.');
+  const isFormData = typeof FormData !== 'undefined' && itemData instanceof FormData;
+  const config = isFormData ? { headers: { 'Content-Type': undefined } } : {};
+  const response = await api.patch(`/items/${id}`, itemData, config);
+  return response.data?.data || response.data || null;
+};
+
+export const deleteItem = async (id) => {
+  if (!id) throw new Error('Item ID is required.');
+  const response = await api.delete(`/items/${id}`);
+  return response.data;
 };
 
 export const createClaim = async (claimData) => {
@@ -144,13 +177,33 @@ export const createClaim = async (claimData) => {
   return response.data;
 };
 
+export const getMyClaims = async () => {
+  const response = await api.get('/claims/mine');
+  return response.data?.data || [];
+};
+
 export const getItemClaims = async (itemId) => {
-  const response = await api.get(`/claims/item/${itemId}`);
+  const response = await api.get(`/items/${itemId}/claims`);
   return response.data?.data || response.data?.claims || [];
 };
 
 export const updateClaimStatus = async (claimId, data) => {
   const response = await api.patch(`/claims/${claimId}`, data);
+  return response.data;
+};
+
+export const getNotifications = async (params = {}) => {
+  const response = await api.get('/notifications', { params });
+  return response.data?.data || { notifications: [], unreadCount: 0, total: 0 };
+};
+
+export const markNotificationRead = async (notificationId, isRead = true) => {
+  const response = await api.patch(`/notifications/${notificationId}`, { isRead });
+  return response.data?.data || null;
+};
+
+export const markAllNotificationsRead = async () => {
+  const response = await api.patch('/notifications/read-all');
   return response.data;
 };
 

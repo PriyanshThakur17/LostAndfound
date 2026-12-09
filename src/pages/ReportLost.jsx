@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CATEGORIES, LOCATIONS } from '../data/sampleItems';
 import { validateLostForm, validateImageFile } from '../utils/validation';
 import { formatBytes } from '../utils/helpers';
 import { createItem } from '../services/api';
+import { useAuth } from '../context/useAuth';
 
 /**
  * ReportLost Component — Member 1 Responsibility
@@ -30,6 +32,7 @@ function ReportLost() {
   const [serverError, setServerError] = useState('');
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isAuthenticated } = useAuth();
 
   // Handle standard input/select/textarea changes
   const handleChange = (e) => {
@@ -129,6 +132,14 @@ function ReportLost() {
   // Form submission handler
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setServerError('');
+    setSuccessMessage('');
+
+    if (!isAuthenticated) {
+      setServerError('Please sign in to report a lost item.');
+      window.scrollTo({ top: 100, behavior: 'smooth' });
+      return;
+    }
 
     const { isValid, errors: validationErrors } = validateLostForm(formData);
 
@@ -196,7 +207,8 @@ function ReportLost() {
         {/* Server Error Alert */}
         {serverError && (
           <div className="alert alert-error" role="alert" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#DC2626', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem' }}>
-            <strong>Submission Error: </strong> {serverError}
+            <strong>Submission Error: </strong> {serverError}{' '}
+            {!isAuthenticated && <Link to="/login" style={{ textDecoration: 'underline', fontWeight: 600 }}>Sign in</Link>}
           </div>
         )}
 
@@ -379,14 +391,14 @@ function ReportLost() {
                     type="file"
                     id="item-image"
                     name="image"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={handleImageChange}
                     className={`form-control form-file-input ${errors.image ? 'form-control--error' : ''}`}
                     aria-invalid={!!errors.image}
                     aria-describedby={errors.image ? 'item-image-error' : 'item-image-help'}
                   />
                   <span className="form-helper-text" id="item-image-help">
-                    Supported formats: JPG, PNG, WEBP, GIF (Max 5MB).
+                    Supported formats: JPG, PNG, WEBP (Max 5MB).
                   </span>
                   {isCompressing && (
                     <p className="image-compress-spinner">

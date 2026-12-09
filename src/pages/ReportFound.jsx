@@ -131,10 +131,14 @@ function ReportFound() {
       }
 
       // Submit to shared POST /api/items endpoint
-      await createItem(payload);
+      const created = await createItem(payload);
 
       // Display success ONLY after a successful server response
-      setSuccessMessage('Found item reported successfully! Your submission is now recorded.');
+      setSuccessMessage(
+        created?.id
+          ? 'Found item reported successfully! Your submission is now recorded.'
+          : 'Found item reported successfully! Your submission is now recorded.'
+      );
       handleResetForm();
       window.scrollTo({ top: 80, behavior: 'smooth' });
     } catch (err) {
@@ -374,7 +378,7 @@ function ReportFound() {
                 type="file"
                 id="found-item-image"
                 name="image"
-                accept="image/jpeg,image/png,image/webp,image/gif"
+                accept="image/jpeg,image/png,image/webp"
                 onChange={handleImageChange}
                 disabled={isSubmitting}
                 className="image-file-input"
@@ -387,7 +391,7 @@ function ReportFound() {
                     <p className="dropzone-prompt">
                       Click to <span className="dropzone-link">browse</span> or select a photo
                     </p>
-                    <p className="dropzone-limits">Supports JPG, PNG, WEBP, GIF up to 5MB</p>
+                    <p className="dropzone-limits">Supports JPG, PNG, WEBP up to 5MB</p>
                   </div>
                 </label>
               ) : (

@@ -115,10 +115,14 @@ function VerificationForm({ item, onSuccess, onCancel }) {
       const response = await createClaim(payload);
 
       // On successful submission, notify parent component with claim data
-      onSuccess(response?.claim || response?.data || { status: 'Pending', ...payload });
+      onSuccess(response?.data || response?.claim || { status: 'Pending', ...payload });
     } catch (err) {
       console.error('API claim submission error:', err);
-      setApiError(err.message || 'Failed to submit verification. Please try again.');
+      if (err.status === 401) {
+        setApiError('Your session has expired. Please sign in again to submit your claim.');
+      } else {
+        setApiError(err.message || 'Failed to submit verification. Please try again.');
+      }
     } finally {
       setIsSubmitting(false);
     }

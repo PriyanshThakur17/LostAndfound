@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { getItems } from '../services/api';
+import { getItemsPaginated } from '../services/api';
 import SearchBar from '../components/SearchBar';
 import FilterBar from '../components/FilterBar';
 import ItemCard from '../components/ItemCard';
 
 /**
- * Items Page — Main Browse/Search Module (Member 3).
- * Connects to Express/MongoDB backend via GET /api/items.
+ * Items Page — Main Browse/Search Module.
+ * Connects to Express/PostgreSQL backend via GET /api/items.
  *
  * Props:
  *   initialType : optional default type filter ('lost' | 'found' | 'all')
@@ -14,6 +14,7 @@ import ItemCard from '../components/ItemCard';
 const Items = ({ initialType = 'all' }) => {
   // ---------- State ----------
   const [items, setItems] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, limit: 12, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -23,6 +24,7 @@ const Items = ({ initialType = 'all' }) => {
   const [location, setLocation] = useState('');
   const [status, setStatus] = useState('');
   const [sort, setSort] = useState('newest');
+  const [page, setPage] = useState(1);
 
   // ---------- Fetch items from Express API ----------
   const fetchItemsData = useCallback(async () => {
@@ -30,22 +32,25 @@ const Items = ({ initialType = 'all' }) => {
     setError(null);
 
     try {
-      const data = await getItems({
+      const result = await getItemsPaginated({
         type: typeFilter,
         category,
         location,
         status,
         search,
         sort,
+        page,
+        limit: 12,
       });
-      setItems(data);
+      setItems(result.items);
+      setPagination(result.pagination);
     } catch (err) {
       console.error('Error fetching items from API:', err);
       setError(err.message || 'Failed to load items from the registry server.');
     } finally {
       setLoading(false);
     }
-  }, [typeFilter, category, location, status, search, sort]);
+  }, [typeFilter, category, location, status, search, sort, page]);
 
   // Refetch when query parameters change (with debounced search)
   useEffect(() => {
@@ -64,6 +69,12 @@ const Items = ({ initialType = 'all' }) => {
     setStatus('');
     setTypeFilter(initialType);
     setSort('newest');
+    setPage(1);
+  };
+
+  const handleFilterChange = (setter) => (value) => {
+    setter(value);
+    setPage(1);
   };
 
   // Determine whether any filter or search term is actively set
@@ -104,18 +115,18 @@ const Items = ({ initialType = 'all' }) => {
 
       {/* Controls Bar (SearchBar + FilterBar) */}
       <div className="controls-bar">
-        <SearchBar value={search} onChange={setSearch} />
+        <SearchBar value={search} onChange={handleFilterChange(setSearch)} />
         <FilterBar
           type={typeFilter}
-          onTypeChange={setTypeFilter}
+          onTypeChange={handleFilterChange(setTypeFilter)}
           category={category}
-          onCategoryChange={setCategory}
+          onCategoryChange={handleFilterChange(setCategory)}
           location={location}
-          onLocationChange={setLocation}
+          onLocationChange={handleFilterChange(setLocation)}
           status={status}
-          onStatusChange={setStatus}
+          onStatusChange={handleFilterChange(setStatus)}
           sort={sort}
-          onSortChange={setSort}
+          onSortChange={handleFilterChange(setSort)}
           onReset={handleReset}
         />
       </div>
@@ -158,18 +169,55 @@ const Items = ({ initialType = 'all' }) => {
       {/* Results Count */}
       {!loading && !error && items.length > 0 && (
         <p className="results-count">
-          Showing <span className="results-count__number">{items.length}</span>{' '}
-          {items.length === 1 ? 'item' : 'items'}
+          Showing <span className="results-count__number">{items.length}</span> of{' '}
+          <span className="results-count__number">{pagination.total || items.length}</span>{' '}
+          {(pagination.total || items.length) === 1 ? 'item' : 'items'}
         </p>
       )}
 
       {/* Items Grid */}
       {!loading && !error && items.length > 0 && (
-        <div className="items-grid">
-          {items.map((item) => (
-            <ItemCard key={item._id || item.id} item={item} />
-          ))}
-        </div>
+        <>
+          <div className="items-grid">
+            {items.map((item) => (
+              <ItemCard key={item.id || item._id} item={item} />
+            ))}
+          </div>
+
+          {pagination.totalPages > 1 && (
+            <nav
+              aria-label="Pagination"
+              style={{
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: '0.75rem',
+                marginTop: '2rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn--outline"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ← Previous
+              </button>
+              <span style={{ fontSize: '0.9rem', color: 'var(--color-muted)', fontWeight: 600 }}>
+                Page {pagination.page} of {pagination.totalPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn--outline"
+                disabled={page >= pagination.totalPages}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              >
+                Next →
+              </button>
+            </nav>
+          )}
+        </>
       )}
 
       {/* Empty States */}
