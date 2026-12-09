@@ -1,30 +1,20 @@
-// ============================================
-// Claim Routes — Member 1, 2, 4 Integration
-// ============================================
+// =============================================================================
+// Campus Lost & Found Registry — Claims Workflow Routes
+// Author: Pukhraj (Member 2 in Sequential Handover)
+// =============================================================================
+
 import express from 'express';
 import {
   createClaim,
-  getAllClaims,
   getMyClaims,
-  getItemClaims,
-  updateClaimStatus,
+  reviewClaim,
 } from '../controllers/claimController.js';
+import { protect } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// POST /api/claims — submit a claim or found-item verification
-router.post('/', createClaim);
-
-// GET /api/claims — retrieve all claims
-router.get('/', getAllClaims);
-
-// GET /api/claims/mine — retrieve claims for current user
-router.get('/mine', getMyClaims);
-
-// GET /api/claims/item/:id — retrieve claims for an item
-router.get('/item/:id', getItemClaims);
-
-// PATCH /api/claims/:id — approve or reject a claim
-router.patch('/:id', updateClaimStatus);
+router.post('/', protect, createClaim);
+router.get('/mine', protect, getMyClaims);
+router.patch('/:id', protect, reviewClaim);
 
 export default router;

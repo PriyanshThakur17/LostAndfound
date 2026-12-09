@@ -1,9 +1,10 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CATEGORIES, LOCATIONS } from '../data/sampleItems';
 import { validateLostForm, validateImageFile } from '../utils/validation';
-import { addItem } from '../utils/storage';
-import { compressImage, formatBytes } from '../utils/helpers';
+import { formatBytes } from '../utils/helpers';
 import { createItem } from '../services/api';
+import { useAuth } from '../context/useAuth';
 
 /**
  * ReportLost Component — Member 1 Responsibility
@@ -31,6 +32,7 @@ function ReportLost() {
   const [serverError, setServerError] = useState('');
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isAuthenticated } = useAuth();
 
   // Handle standard input/select/textarea changes
   const handleChange = (e) => {
@@ -67,15 +69,17 @@ function ReportLost() {
     setIsCompressing(true);
 
     try {
-      // Compress and convert to Base64 Data URL for Local Storage compatibility
-      const compressedDataUrl = await compressImage(file);
-      setFormData((prev) => ({ ...prev, image: compressedDataUrl }));
+      const previewUrl = URL.createObjectURL(file);
+      if (formData.image && formData.image.startsWith('blob:')) {
+        URL.revokeObjectURL(formData.image);
+      }
+      setFormData((prev) => ({ ...prev, image: previewUrl }));
       setImageMeta({
         fileName: file.name,
         fileSize: formatBytes(file.size),
       });
     } catch (err) {
-      console.error('Image compression error:', err);
+      console.error('Image preview error:', err);
       setErrors((prev) => ({
         ...prev,
         image: 'Failed to process selected image. Please try another file.',
@@ -128,6 +132,14 @@ function ReportLost() {
   // Form submission handler
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setServerError('');
+    setSuccessMessage('');
+
+    if (!isAuthenticated) {
+      setServerError('Please sign in to report a lost item.');
+      window.scrollTo({ top: 100, behavior: 'smooth' });
+      return;
+    }
 
     const { isValid, errors: validationErrors } = validateLostForm(formData);
 
@@ -142,25 +154,6 @@ function ReportLost() {
     setIsSubmitting(true);
     setServerError('');
 
-    // Standard item object for Local Storage
-    const newItem = {
-      id: Date.now(),
-      type: 'lost',
-      title: formData.title.trim(),
-      category: formData.category,
-      description: formData.description.trim(),
-      location: formData.location,
-      date: formData.date,
-      image: formData.image || '',
-      status: 'Open',
-      createdBy: 'Student',
-      createdAt: new Date().toISOString(),
-    };
-
-    // Save to Local Storage for backwards compatibility
-    addItem(newItem);
-
-    // Sync to Express backend via FormData or JSON
     try {
       if (imageFile) {
         const payload = new FormData();
@@ -173,17 +166,26 @@ function ReportLost() {
         payload.append('image', imageFile);
         await createItem(payload);
       } else {
-        await createItem(newItem);
+        await createItem({
+          type: 'lost',
+          title: formData.title.trim(),
+          category: formData.category,
+          description: formData.description.trim(),
+          location: formData.location,
+          date: formData.date,
+        });
       }
+
+      setSuccessMessage('Lost item reported successfully!');
+      handleResetForm();
+      window.scrollTo({ top: 100, behavior: 'smooth' });
     } catch (err) {
-      console.warn('API sync warning (saved locally):', err);
+      console.error('Lost item report error:', err);
+      setServerError(err.message || 'Failed to submit lost report. Please try again.');
+      window.scrollTo({ top: 100, behavior: 'smooth' });
     } finally {
       setIsSubmitting(false);
     }
-
-    setSuccessMessage('Lost item reported successfully!');
-    handleResetForm();
-    window.scrollTo({ top: 100, behavior: 'smooth' });
   };
 
   const descLength = formData.description.trim().length;
@@ -205,7 +207,8 @@ function ReportLost() {
         {/* Server Error Alert */}
         {serverError && (
           <div className="alert alert-error" role="alert" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#DC2626', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem' }}>
-            <strong>Submission Error: </strong> {serverError}
+            <strong>Submission Error: </strong> {serverError}{' '}
+            {!isAuthenticated && <Link to="/login" style={{ textDecoration: 'underline', fontWeight: 600 }}>Sign in</Link>}
           </div>
         )}
 
@@ -388,14 +391,14 @@ function ReportLost() {
                     type="file"
                     id="item-image"
                     name="image"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={handleImageChange}
                     className={`form-control form-file-input ${errors.image ? 'form-control--error' : ''}`}
                     aria-invalid={!!errors.image}
                     aria-describedby={errors.image ? 'item-image-error' : 'item-image-help'}
                   />
                   <span className="form-helper-text" id="item-image-help">
-                    Supported formats: JPG, PNG, WEBP, GIF (Max 5MB).
+                    Supported formats: JPG, PNG, WEBP (Max 5MB).
                   </span>
                   {isCompressing && (
                     <p className="image-compress-spinner">

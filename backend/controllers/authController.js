@@ -1,197 +1,344 @@
-// ============================================
-// Campus Lost & Found — Auth Controller
-// ============================================
-// Handles registration, login, logout, and
-// current-user retrieval.
-//
-// Supports HttpOnly cookie + Bearer token in response
-// ============================================
+// =============================================================================
+// Campus Lost & Found Registry — Supabase Authentication & Profile Controller
+// Author: Parth | Roll Number: 2410998556
+// =============================================================================
+// Uses Supabase Auth as the sole identity provider and PostgreSQL (`profiles`)
+// via Prisma for application role & profile storage.
+// =============================================================================
 
-import jwt from 'jsonwebtoken';
-import User from '../models/User.js';
-
-// ----- Helpers -----
-
-const JWT_SECRET = process.env.JWT_SECRET || 'supersecretcampuslostandfoundjwtkey2026';
-
-/**
- * Signs a JWT for the given user ID.
- * @param {string} id - MongoDB user ObjectId
- * @returns {string} Signed JWT string
- */
-export const signToken = (id) =>
-  jwt.sign({ id }, JWT_SECRET, {
-    expiresIn: '7d',
-  });
-
-/**
- * Attaches the JWT as an HttpOnly cookie and sends the
- * user object and token in the response body.
- */
-const sendTokenCookie = (user, statusCode, res) => {
-  const token = signToken(user._id);
-  const isProduction = process.env.NODE_ENV === 'production';
-
-  res.cookie('token', token, {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'strict' : 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days in ms
-  });
-
-  res.status(statusCode).json({
-    success: true,
-    user,
-    token,
-    data: { user, token },
-  });
-};
-
-// ----- Controllers -----
+import prisma from '../config/prisma.js';
+import { getSupabaseAdmin, getSupabasePublic } from '../config/supabase.js';
+import { sendWelcomeEmail } from '../services/emailService.js';
+import {
+  registerSchema,
+  loginSchema,
+  forgotPasswordSchema,
+  updateProfileSchema,
+} from '../utils/validators.js';
 
 /**
  * POST /api/auth/register
- * Body: { name, email, password, role }
+ * Registers a user in Supabase Auth and creates a corresponding Profile row
+ * with strictly the `user` role. Prevents self-promotion and duplicate emails.
  */
 export const register = async (req, res, next) => {
   try {
-    const { name, email, password, role } = req.body;
-
-    if (!name || !email || !password) {
-      return res.status(400).json({
+    // Reject explicit privilege escalation attempts immediately
+    if (req.body?.role !== undefined && req.body.role !== 'user') {
+      return res.status(403).json({
         success: false,
-        message: 'Name, email, and password are all required.',
+        message: 'Forbidden. Users cannot self-assign administrative or elevated roles.',
       });
     }
 
-    if (password.length < 6) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be at least 6 characters.',
-      });
-    }
+    const parsed = registerSchema.parse(req.body);
+    const { name, email, password } = parsed;
 
-    const existing = await User.findOne({ email: email.toLowerCase().trim() });
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        message: 'An account with that email already exists.',
-      });
-    }
-
-    const user = await User.create({
-      name: name.trim(),
-      email: email.toLowerCase().trim(),
-      password,
-      role: role || 'user',
+    // 1. Check PostgreSQL profiles for existing account
+    const existingProfile = await prisma.profile.findUnique({
+      where: { email },
     });
 
-    sendTokenCookie(user, 201, res);
-  } catch (error) {
-    next(error);
+    if (existingProfile) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with that email address already exists.',
+      });
+    }
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const supabaseClient = process.env.SUPABASE_PUBLISHABLE_KEY
+      ? getSupabasePublic()
+      : getSupabaseAdmin();
+
+    // 2. Create user in Supabase Auth (handles password hashing + email confirmation)
+    const { data, error } = await supabaseClient.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { name },
+        emailRedirectTo: `${frontendUrl}/auth/confirm`,
+      },
+    });
+
+    if (error) {
+      const isDuplicate =
+        error.status === 422 ||
+        /already registered|already exists|duplicate/i.test(error.message || '');
+
+      return res.status(isDuplicate ? 409 : error.status || 400).json({
+        success: false,
+        message: isDuplicate
+          ? 'An account with that email address already exists.'
+          : error.message || 'Registration failed.',
+      });
+    }
+
+    // Supabase returns obfuscated user with empty `identities` when email is already registered
+    if (!data?.user || (Array.isArray(data.user.identities) && data.user.identities.length === 0)) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with that email address already exists.',
+      });
+    }
+
+    const supabaseUser = data.user;
+    const isVerified = Boolean(supabaseUser.email_confirmed_at);
+
+    // 3. Create application profile linked to Supabase auth.users.id (UUID)
+    const profile = await prisma.profile.create({
+      data: {
+        id: supabaseUser.id,
+        email,
+        name,
+        role: 'user',
+        emailVerified: isVerified,
+        welcomeEmailSent: false,
+      },
+    });
+
+    // 4. Send Resend welcome email only once and only when welcome emails are enabled.
+    //    If email confirmation is pending, syncProfile() sends it after confirmation so
+    //    we do not send duplicate emails during registration + confirmation.
+    let welcomeEmailResult = { sent: false, reason: 'PENDING_EMAIL_VERIFICATION' };
+    if (isVerified && process.env.SEND_WELCOME_EMAIL !== 'false') {
+      try {
+        welcomeEmailResult = await sendWelcomeEmail({ to: profile.email, name: profile.name });
+        if (welcomeEmailResult.sent) {
+          await prisma.profile.update({
+            where: { id: profile.id },
+            data: { welcomeEmailSent: true },
+          });
+          profile.welcomeEmailSent = true;
+        }
+      } catch (emailErr) {
+        console.warn('[Auth] Welcome email delivery failed:', emailErr.message);
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: isVerified
+        ? 'Account created successfully.'
+        : 'Registration successful. Please check your email to verify your account before signing in.',
+      data: {
+        profile,
+        requiresEmailVerification: !isVerified,
+        welcomeEmailSent: Boolean(profile.welcomeEmailSent),
+        ...(data.session ? { session: data.session } : {}),
+      },
+    });
+  } catch (err) {
+    return next(err);
   }
 };
 
 /**
  * POST /api/auth/login
- * Body: { email, password }
+ * Authenticates via Supabase Auth and returns session + PostgreSQL profile.
  */
 export const login = async (req, res, next) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = loginSchema.parse(req.body);
+    const supabasePublic = getSupabasePublic();
 
-    if (!email || !password) {
-      return res.status(400).json({
+    const { data, error } = await supabasePublic.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    if (error || !data?.user || !data?.session) {
+      const unverified = /email not confirmed/i.test(error?.message || '');
+      return res.status(unverified ? 403 : 401).json({
         success: false,
-        message: 'Email and password are required.',
+        message: unverified
+          ? 'Please verify your email address before signing in.'
+          : 'Invalid email or password.',
       });
     }
 
-    const user = await User.findOne({
-      email: email.toLowerCase().trim(),
-    }).select('+password');
+    const supabaseUser = data.user;
+    const isVerified = Boolean(supabaseUser.email_confirmed_at);
 
-    const isMatch = user && (
-      (user.matchPassword && await user.matchPassword(password)) ||
-      (user.comparePassword && await user.comparePassword(password))
-    );
+    let profile = await prisma.profile.findUnique({
+      where: { id: supabaseUser.id },
+    });
 
-    if (!user || !isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid email or password.',
+    if (!profile) {
+      const derivedName =
+        supabaseUser.user_metadata?.name?.trim() || email.split('@')[0];
+      profile = await prisma.profile.create({
+        data: {
+          id: supabaseUser.id,
+          email,
+          name: derivedName,
+          role: 'user',
+          emailVerified: isVerified,
+          welcomeEmailSent: false,
+        },
+      });
+    } else if (profile.emailVerified !== isVerified) {
+      profile = await prisma.profile.update({
+        where: { id: profile.id },
+        data: { emailVerified: isVerified },
       });
     }
 
-    sendTokenCookie(user, 200, res);
-  } catch (error) {
-    next(error);
+    return res.status(200).json({
+      success: true,
+      message: 'Signed in successfully.',
+      data: {
+        profile,
+        session: data.session,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/**
+ * POST /api/auth/sync-profile (Protected)
+ * Syncs an authenticated Supabase user (e.g. after frontend signUp or email confirmation)
+ * into PostgreSQL `profiles` and dispatches the welcome email once if appropriate.
+ */
+export const syncProfile = async (req, res, next) => {
+  try {
+    let profile = req.profile;
+
+    if (
+      profile.emailVerified &&
+      !profile.welcomeEmailSent &&
+      process.env.SEND_WELCOME_EMAIL !== 'false'
+    ) {
+      try {
+        const emailResult = await sendWelcomeEmail({
+          to: profile.email,
+          name: profile.name,
+        });
+        if (emailResult.sent) {
+          profile = await prisma.profile.update({
+            where: { id: profile.id },
+            data: { welcomeEmailSent: true },
+          });
+        }
+      } catch (emailErr) {
+        console.warn('[Auth] Welcome email sync warning:', emailErr.message);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { profile },
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/**
+ * GET /api/auth/me (Protected)
+ * Returns only the authenticated user's own profile (profile isolation).
+ */
+export const getMe = async (req, res) => {
+  return res.status(200).json({
+    success: true,
+    data: { profile: req.profile },
+  });
+};
+
+/**
+ * PATCH /api/auth/me (Protected)
+ * Updates only safe profile fields (`name`, `avatarUrl`) for the current user.
+ * Explicitly blocks role or identity tampering.
+ */
+export const updateMe = async (req, res, next) => {
+  try {
+    if (req.body?.role !== undefined) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Users cannot modify their own role.',
+      });
+    }
+
+    const updates = updateProfileSchema.parse(req.body);
+
+    const updatedProfile = await prisma.profile.update({
+      where: { id: req.user.id },
+      data: updates,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully.',
+      data: { profile: updatedProfile },
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/**
+ * POST /api/auth/forgot-password
+ * Triggers Supabase password recovery email without disclosing account existence.
+ */
+export const forgotPassword = async (req, res, next) => {
+  try {
+    const { email } = forgotPasswordSchema.parse(req.body);
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const supabasePublic = getSupabasePublic();
+
+    const { error } = await supabasePublic.auth.resetPasswordForEmail(email, {
+      redirectTo: `${frontendUrl}/reset-password`,
+    });
+
+    if (error) {
+      console.warn('[Auth] Password reset dispatch warning:', error.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'If an account with that email exists, a password recovery link has been sent.',
+    });
+  } catch (err) {
+    return next(err);
   }
 };
 
 /**
  * POST /api/auth/logout
- * Clears the auth cookie.
+ * Revokes the Supabase session server-side when a Bearer token is provided.
  */
-export const logout = (req, res) => {
-  res.cookie('token', '', {
-    httpOnly: true,
-    expires: new Date(0),
-    sameSite: process.env.NODE_ENV === 'production' ? 'strict' : 'lax',
-    secure: process.env.NODE_ENV === 'production',
-  });
-
-  res.status(200).json({
-    success: true,
-    message: 'Logged out successfully.',
-  });
-};
-
-/**
- * GET /api/auth/me
- * Returns the currently authenticated user.
- */
-export const getMe = async (req, res, next) => {
+export const logout = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id || req.user.id);
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: 'User not found.',
-      });
+    if (token) {
+      const supabaseAdmin = getSupabaseAdmin();
+      await supabaseAdmin.auth.admin.signOut(token).catch(() => {});
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
-      user,
-      data: user,
+      message: 'Logged out successfully.',
     });
-  } catch (error) {
-    next(error);
+  } catch {
+    return res.status(200).json({
+      success: true,
+      message: 'Logged out successfully.',
+    });
   }
 };
 
 /**
- * POST /api/auth/demo
- * Issues a token for a demo student account
+ * GET /api/auth/admin/verify (Protected + Admin Only)
+ * Verification route demonstrating strict admin RBAC enforcement.
  */
-export const demoLogin = async (req, res, next) => {
-  try {
-    const demoEmail = 'student.demo@campus.edu';
-    let demoUser = await User.findOne({ email: demoEmail });
-
-    if (!demoUser) {
-      demoUser = await User.create({
-        name: 'Demo Campus Student',
-        email: demoEmail,
-        password: 'Password123!',
-        role: 'user',
-      });
-    }
-
-    sendTokenCookie(demoUser, 200, res);
-  } catch (error) {
-    next(error);
-  }
+export const verifyAdminAccess = async (req, res) => {
+  return res.status(200).json({
+    success: true,
+    message: 'Admin authorization verified.',
+    data: { profile: req.profile },
+  });
 };

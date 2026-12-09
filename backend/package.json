@@ -1,24 +1,30 @@
 {
   "name": "lostandfound-backend",
-  "version": "1.0.0",
-  "description": "Backend API for Campus Lost & Found Registry",
+  "version": "2.0.0",
+  "description": "Backend API for Campus Lost & Found Registry (PostgreSQL + Prisma + Supabase Auth)",
   "main": "server.js",
   "type": "module",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "seed": "node seeds/seed.js"
+    "prisma:generate": "npx prisma generate --schema=../prisma/schema.prisma",
+    "migrate:deploy": "npx prisma migrate deploy --schema=../prisma/schema.prisma"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
+    "@prisma/client": "^6.19.3",
+    "@supabase/supabase-js": "^2.120.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
-    "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.3.4",
-    "multer": "^1.4.5-lts.1"
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^9.0.0",
+    "multer": "^1.4.5-lts.1",
+    "resend": "^6.43.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "jest": "^30.0.0",
+    "prisma": "^6.19.3",
     "supertest": "^7.3.1"
   }
 }

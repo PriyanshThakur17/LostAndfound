@@ -2,13 +2,20 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
 import VerificationForm from '../components/VerificationForm';
-import { getItemById, updateItem } from '../utils/storage';
 import { CATEGORY_ICONS } from '../data/sampleItems';
-import api, { getAuthToken } from '../api/client';
+import {
+  getItemById,
+  getItemClaims,
+  updateClaimStatus,
+  updateItem,
+  deleteItem,
+} from '../services/api';
+import { useAuth } from '../context/useAuth';
  
 /**
- * ItemDetails — Item Details & Connected Claim Verification Page
- * Route: /item/:id
+ * =============================================================================
+ * ItemDetails — Item Details & Ownership Claim Verification Page
+ * =============================================================================
  */
 const ItemDetails = () => {
   const { id } = useParams();
@@ -22,35 +29,35 @@ const ItemDetails = () => {
   const [itemClaims, setItemClaims] = useState([]);
   const [isReviewing, setIsReviewing] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
+  const [reviewNotesMap, setReviewNotesMap] = useState({});
+  const [ownerActionLoading, setOwnerActionLoading] = useState(false);
+  const [ownerActionError, setOwnerActionError] = useState('');
+  const { isAuthenticated, profile, isAdmin } = useAuth();
 
-  // Load item from API or fallback Local Storage
+  const isOwner = Boolean(profile?.id && item?.createdById === profile.id);
+  const canManageItem = Boolean(isOwner || isAdmin);
+
+  // Load item from backend API
   useEffect(() => {
     let isMounted = true;
 
     async function loadItemData() {
       setLoading(true);
       try {
-        // Try live server API first
-        const res = await api.items.getById(id);
-        const loadedItem = res?.data || res?.item || (res?.title ? res : null);
+        const loadedItem = await getItemById(id);
         if (isMounted && loadedItem) {
           setItem(loadedItem);
           setNotFound(false);
           setLoading(false);
           return;
         }
-        throw new Error('Item not found in API');
-
-      } catch {
-        // Fallback to Local Storage
-        const localItem = getItemById(id);
         if (isMounted) {
-          if (localItem) {
-            setItem(localItem);
-            setNotFound(false);
-          } else {
-            setNotFound(true);
-          }
+          setNotFound(true);
+          setLoading(false);
+        }
+      } catch {
+        if (isMounted) {
+          setNotFound(true);
           setLoading(false);
         }
       }
@@ -62,21 +69,21 @@ const ItemDetails = () => {
     };
   }, [id]);
 
-  // Fetch claims for this item if user is authenticated
+  // Fetch claims for this item only when user is item owner or admin
   useEffect(() => {
-    if (!item || !getAuthToken()) return;
+    if (!item || !isAuthenticated || !canManageItem) return;
 
-    const itemId = item._id || item.id;
-    api.claims.getItemClaims(itemId)
-      .then((res) => {
-        if (res?.claims) {
-          setItemClaims(res.claims);
+    const itemId = item.id || item._id;
+    getItemClaims(itemId)
+      .then((claimsList) => {
+        if (Array.isArray(claimsList)) {
+          setItemClaims(claimsList);
         }
       })
       .catch(() => {
-        // User may not be authorized to view all claims for this item, which is expected
+        // User is not authorized to view all claims for this item
       });
-  }, [item]);
+  }, [item, isAuthenticated, canManageItem]);
 
   const formatDate = (dateString) => {
     if (!dateString) return 'Unknown date';
@@ -115,9 +122,11 @@ const ItemDetails = () => {
     setReviewMessage('');
 
     try {
-      const res = await api.claims.updateStatus(claimId, {
+      const customNote = (reviewNotesMap[claimId] || '').trim();
+      const res = await updateClaimStatus(claimId, {
         status: newStatus,
-        reviewNotes: `Reviewed and ${newStatus.toLowerCase()} via Item Details panel.`,
+        reviewNotes:
+          customNote || `Reviewed and ${newStatus.toLowerCase()} via Item Details panel.`,
       });
 
       if (res?.success) {
@@ -126,14 +135,13 @@ const ItemDetails = () => {
         // If approved, update item status to 'Claimed'
         if (newStatus === 'Approved') {
           setItem((prev) => ({ ...prev, status: 'Claimed' }));
-          updateItem(item.id || item._id, { status: 'Claimed' });
         }
 
         // Refresh claims list
-        const itemId = item._id || item.id;
-        const updated = await api.claims.getItemClaims(itemId).catch(() => null);
-        if (updated?.claims) {
-          setItemClaims(updated.claims);
+        const itemId = item.id || item._id;
+        const updatedClaims = await getItemClaims(itemId).catch(() => null);
+        if (Array.isArray(updatedClaims)) {
+          setItemClaims(updatedClaims);
         }
       }
     } catch (err) {
@@ -141,6 +149,37 @@ const ItemDetails = () => {
       setReviewMessage(`Failed to update claim: ${err.message}`);
     } finally {
       setIsReviewing(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!item) return;
+    setOwnerActionLoading(true);
+    setOwnerActionError('');
+    try {
+      const nextStatus = item.status === 'Archived' ? 'Open' : 'Archived';
+      const updated = await updateItem(item.id || item._id, { status: nextStatus });
+      if (updated) setItem(updated);
+    } catch (err) {
+      setOwnerActionError(err.message || 'Failed to update item status.');
+    } finally {
+      setOwnerActionLoading(false);
+    }
+  };
+
+  const handleDeleteItem = async () => {
+    if (!item) return;
+    if (!window.confirm(`Delete "${item.title}" permanently? This cannot be undone.`)) {
+      return;
+    }
+    setOwnerActionLoading(true);
+    setOwnerActionError('');
+    try {
+      await deleteItem(item.id || item._id);
+      navigate('/items');
+    } catch (err) {
+      setOwnerActionError(err.message || 'Failed to delete item.');
+      setOwnerActionLoading(false);
     }
   };
 
@@ -179,7 +218,8 @@ const ItemDetails = () => {
     );
   }
 
-  const { type, title, category, description, location, date, image, status, createdBy, createdAt } = item;
+  const { type, title, category, description, location, date, status, createdBy, createdAt } = item;
+  const displayImage = item.imageUrl || item.image || '';
 
   const actionLabel = type === 'lost' ? '📦 I Found This Item' : '🔐 This Is My Item';
   const actionDesc =
@@ -228,8 +268,8 @@ const ItemDetails = () => {
       <div className="item-details-card">
         {/* Left: Image Panel */}
         <div className="item-image-panel">
-          {image ? (
-            <img src={image} alt={`Photo of ${title}`} className="item-image" />
+          {displayImage ? (
+            <img src={displayImage} alt={`Photo of ${title}`} className="item-image" />
           ) : (
             <div className="item-image-placeholder" aria-label="No image available">
               <span className="placeholder-icon">{categoryIcon}</span>
@@ -294,12 +334,52 @@ const ItemDetails = () => {
           </div>
 
           {/* Actions based on Status */}
-          {status === 'Open' && (
+          {status === 'Open' && !isOwner && (
             <div className="item-action">
               <p className="action-description">{actionDesc}</p>
               <button className="action-btn" onClick={handleActionClick} aria-label={actionLabel}>
                 {actionLabel}
               </button>
+            </div>
+          )}
+
+          {status === 'Open' && isOwner && (
+            <div className="form-info-box" style={{ marginTop: '1rem' }}>
+              <p>
+                ℹ️ You reported this item. Incoming verification claims from other campus members will appear below for your review.
+              </p>
+            </div>
+          )}
+
+          {canManageItem && (
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--color-border)' }}>
+              {ownerActionError && (
+                <p className="field-error" role="alert" style={{ marginBottom: '0.5rem' }}>
+                  {ownerActionError}
+                </p>
+              )}
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                {status !== 'Claimed' && (
+                  <button
+                    type="button"
+                    className="btn btn--outline"
+                    onClick={handleToggleArchive}
+                    disabled={ownerActionLoading}
+                    style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}
+                  >
+                    {status === 'Archived' ? 'Reopen Item' : 'Archive Item'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--outline"
+                  onClick={handleDeleteItem}
+                  disabled={ownerActionLoading}
+                  style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem', color: '#DC2626', borderColor: '#FCA5A5' }}
+                >
+                  🗑️ Delete Item
+                </button>
+              </div>
             </div>
           )}
 
@@ -370,25 +450,38 @@ const ItemDetails = () => {
                   </div>
 
                   {isPending && status !== 'Claimed' && (
-                    <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-                      <button
-                        type="button"
-                        className="btn btn--outline"
-                        style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
-                        onClick={() => handleReviewClaim(clId, 'Rejected')}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="Optional review note for claimant..."
+                        value={reviewNotesMap[clId] || ''}
+                        onChange={(e) =>
+                          setReviewNotesMap((prev) => ({ ...prev, [clId]: e.target.value }))
+                        }
                         disabled={isReviewing}
-                      >
-                        ✕ Reject
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--primary"
-                        style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
-                        onClick={() => handleReviewClaim(clId, 'Approved')}
-                        disabled={isReviewing}
-                      >
-                        ✓ Approve Claim
-                      </button>
+                        style={{ padding: '0.45rem 0.75rem', fontSize: '0.85rem' }}
+                      />
+                      <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="btn btn--outline"
+                          style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
+                          onClick={() => handleReviewClaim(clId, 'Rejected')}
+                          disabled={isReviewing}
+                        >
+                          ✕ Reject
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
+                          onClick={() => handleReviewClaim(clId, 'Approved')}
+                          disabled={isReviewing}
+                        >
+                          ✓ Approve Claim
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

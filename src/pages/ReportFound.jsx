@@ -1,9 +1,10 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CATEGORIES, LOCATIONS } from '../data/sampleItems';
 import { validateFoundForm, validateImageFile } from '../utils/validation';
-import { addItem } from '../utils/storage';
 import { formatBytes } from '../utils/helpers';
-import api, { getAuthToken, setAuthToken, setStoredUser } from '../api/client';
+import { createItem } from '../services/api';
+import { useAuth } from '../context/useAuth';
 import './ReportFound.css';
 
 /**
@@ -28,26 +29,7 @@ function ReportFound() {
   const [successMessage, setSuccessMessage] = useState('');
   const [serverError, setServerError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(getAuthToken()));
-  const [currentUser, setCurrentUser] = useState(() => api.auth.getCurrentUser() || (getAuthToken() ? { name: 'Student' } : null));
-
-  // One-click demo login helper
-  const handleDemoSignIn = async () => {
-    try {
-      const res = await api.auth.getDemoToken();
-      setIsAuthenticated(true);
-      setCurrentUser(res.user);
-      setServerError('');
-    } catch {
-      // Fallback local mock token if server is offline
-      const mockToken = 'demo-student-token';
-      const mockUser = { id: '64f1a2b3c4d5e6f7a8b9c0d1', name: 'Demo Student', email: 'student@chitkara.edu.in', role: 'student' };
-      setAuthToken(mockToken);
-      setStoredUser(mockUser);
-      setIsAuthenticated(true);
-      setCurrentUser(mockUser);
-    }
-  };
+  const { isAuthenticated } = useAuth();
 
   // Handle text/select changes
   const handleChange = (e) => {
@@ -116,8 +98,8 @@ function ReportFound() {
     setSuccessMessage('');
 
     // Require authentication check
-    if (!getAuthToken()) {
-      setServerError('Authentication is required to report a found item. Please sign in or use the 1-Click Demo Login above.');
+    if (!isAuthenticated) {
+      setServerError('Authentication is required to report a found item. Please sign in first.');
       window.scrollTo({ top: 120, behavior: 'smooth' });
       return;
     }
@@ -149,28 +131,14 @@ function ReportFound() {
       }
 
       // Submit to shared POST /api/items endpoint
-      const response = await api.items.create(payload);
-
-      // Save to local storage for backward compatibility with items listing
-      if (response?.item) {
-        const itemForStorage = {
-          id: response.item._id || response.item.id || Date.now(),
-          type: 'found',
-          title: response.item.title,
-          category: response.item.category,
-          description: response.item.description,
-          location: response.item.location,
-          date: response.item.date,
-          image: response.item.image || '',
-          status: 'Open',
-          createdBy: response.item.createdBy || currentUser?.name || 'Student',
-          createdAt: response.item.createdAt || new Date().toISOString(),
-        };
-        addItem(itemForStorage);
-      }
+      const created = await createItem(payload);
 
       // Display success ONLY after a successful server response
-      setSuccessMessage('Found item reported successfully! Your submission is now recorded.');
+      setSuccessMessage(
+        created?.id
+          ? 'Found item reported successfully! Your submission is now recorded.'
+          : 'Found item reported successfully! Your submission is now recorded.'
+      );
       handleResetForm();
       window.scrollTo({ top: 80, behavior: 'smooth' });
     } catch (err) {
@@ -204,14 +172,9 @@ function ReportFound() {
             <p className="auth-notice-text">
               🔒 <strong>Sign-in required:</strong> You must be signed in to submit reports.
             </p>
-            <button
-              type="button"
-              className="btn-auth-demo"
-              onClick={handleDemoSignIn}
-              aria-label="1-Click Demo Login"
-            >
-              ⚡ 1-Click Demo Sign In
-            </button>
+            <Link to="/login" className="btn-auth-demo">
+              Sign In
+            </Link>
           </div>
         )}
 
@@ -415,7 +378,7 @@ function ReportFound() {
                 type="file"
                 id="found-item-image"
                 name="image"
-                accept="image/jpeg,image/png,image/webp,image/gif"
+                accept="image/jpeg,image/png,image/webp"
                 onChange={handleImageChange}
                 disabled={isSubmitting}
                 className="image-file-input"
@@ -428,7 +391,7 @@ function ReportFound() {
                     <p className="dropzone-prompt">
                       Click to <span className="dropzone-link">browse</span> or select a photo
                     </p>
-                    <p className="dropzone-limits">Supports JPG, PNG, WEBP, GIF up to 5MB</p>
+                    <p className="dropzone-limits">Supports JPG, PNG, WEBP up to 5MB</p>
                   </div>
                 </label>
               ) : (
