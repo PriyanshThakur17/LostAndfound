@@ -55,6 +55,23 @@ const mockNotifications = new Map();
 
 const mockGenerateContent = jest.fn();
 const mockSendEmail = jest.fn(async () => ({ sent: true, id: 'mock-email-1' }));
+const mockSendWelcomeEmail = jest.fn(async () => ({ sent: true, id: 'mock-welcome-1' }));
+
+function makeMockSupabaseJwt(userId, methods = ['otp']) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: userId,
+      amr: methods.map((method) => ({ method, timestamp: Math.floor(Date.now() / 1000) })),
+    })
+  ).toString('base64url');
+  return `${header}.${payload}.mock-sig`;
+}
+
+const mockDynamicSessions = new Map(); // token -> user
+const mockOtpStore = new Map(); // email -> { code, expiresAt, sendCount }
+const mockResetCalls = [];
+const mockAuthAccounts = new Map(); // email -> { id, email, password, email_confirmed_at, user_metadata }
 
 await jest.unstable_mockModule('@google/genai', () => ({
   GoogleGenAI: jest.fn(() => ({
@@ -66,7 +83,7 @@ await jest.unstable_mockModule('@google/genai', () => ({
 
 await jest.unstable_mockModule('../services/emailService.js', () => ({
   sendEmail: mockSendEmail,
-  sendWelcomeEmail: jest.fn(async () => ({ sent: true, id: 'mock-welcome-1' })),
+  sendWelcomeEmail: mockSendWelcomeEmail,
 }));
 
 const mockPrisma = {
@@ -206,34 +223,98 @@ await jest.unstable_mockModule('../config/prisma.js', () => ({
   prisma: mockPrisma,
 }));
 
-await jest.unstable_mockModule('../config/supabase.js', () => ({
-  getSupabaseAdmin: () => ({
-    auth: {
-      async getUser(token) {
-        const user = mockUsers[token];
-        if (!user) return { data: { user: null }, error: { message: 'Invalid JWT' } };
-        return { data: { user }, error: null };
-      },
-      admin: {
-        async signOut() {
-          return { error: null };
-        },
+const createSharedSupabaseMock = () => ({
+  auth: {
+    async getUser(token) {
+      const user = mockUsers[token] || mockDynamicSessions.get(token);
+      if (!user) return { data: { user: null }, error: { message: 'Invalid JWT' } };
+      return { data: { user }, error: null };
+    },
+    async signInWithPassword({ email, password }) {
+      const account = mockAuthAccounts.get(email.toLowerCase().trim());
+      if (!account || account.password !== password) {
+        return { data: { user: null, session: null }, error: { status: 400, message: 'Invalid login credentials' } };
+      }
+      if (!account.email_confirmed_at) {
+        return { data: { user: null, session: null }, error: { status: 400, message: 'Email not confirmed' } };
+      }
+      const pwToken = makeMockSupabaseJwt(account.id, ['password']);
+      mockDynamicSessions.set(pwToken, account);
+      return {
+        data: { user: account, session: { access_token: pwToken, user: account } },
+        error: null,
+      };
+    },
+    async signInWithOtp({ email, options }) {
+      const normalized = email.toLowerCase().trim();
+      const account = mockAuthAccounts.get(normalized);
+      if (!account && options?.shouldCreateUser === false) {
+        return { data: null, error: { status: 422, message: 'Signups not allowed for otp' } };
+      }
+      const existing = mockOtpStore.get(normalized);
+      if (existing && existing.sendCount >= 3) {
+        return {
+          data: null,
+          error: { status: 429, message: 'For security purposes, you can only request this after 60 seconds.' },
+        };
+      }
+      const code = String(100000 + ((existing?.sendCount || 0) * 111111)) % 1000000 || '654321';
+      mockOtpStore.set(normalized, {
+        code: String(code).padStart(6, '0'),
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        sendCount: (existing?.sendCount || 0) + 1,
+      });
+      return { data: {}, error: null };
+    },
+    async verifyOtp({ email, token }) {
+      const normalized = email.toLowerCase().trim();
+      const account = mockAuthAccounts.get(normalized);
+      const entry = mockOtpStore.get(normalized);
+      if (!account || !entry) {
+        return { data: { user: null, session: null }, error: { status: 401, message: 'Token has expired or is invalid' } };
+      }
+      if (entry.expiresAt < Date.now()) {
+        return { data: { user: null, session: null }, error: { status: 401, message: 'Token has expired' } };
+      }
+      if (entry.code !== token.trim()) {
+        return { data: { user: null, session: null }, error: { status: 401, message: 'Invalid verification code' } };
+      }
+      mockOtpStore.delete(normalized);
+      const otpToken = makeMockSupabaseJwt(account.id, ['otp']);
+      mockDynamicSessions.set(otpToken, account);
+      return {
+        data: { user: account, session: { access_token: otpToken, user: account } },
+        error: null,
+      };
+    },
+    async resetPasswordForEmail(email, opts) {
+      mockResetCalls.push({ email, redirectTo: opts?.redirectTo });
+      return { data: {}, error: null };
+    },
+    admin: {
+      async signOut(token) {
+        if (token) mockDynamicSessions.delete(token);
+        return { error: null };
       },
     },
-    storage: {
-      from: () => ({
-        createSignedUrls: async (paths) => ({
-          data: (paths || []).map((p) => ({ path: p, signedUrl: `https://signed.test/${p}` })),
-          error: null,
-        }),
-        createSignedUrl: async (p) => ({
-          data: { signedUrl: `https://signed.test/${p}` },
-          error: null,
-        }),
+  },
+  storage: {
+    from: () => ({
+      createSignedUrls: async (paths) => ({
+        data: (paths || []).map((p) => ({ path: p, signedUrl: `https://signed.test/${p}` })),
+        error: null,
       }),
-    },
-  }),
-  getSupabasePublic: () => ({}),
+      createSignedUrl: async (p) => ({
+        data: { signedUrl: `https://signed.test/${p}` },
+        error: null,
+      }),
+    }),
+  },
+});
+
+await jest.unstable_mockModule('../config/supabase.js', () => ({
+  getSupabaseAdmin: () => createSharedSupabaseMock(),
+  getSupabasePublic: () => createSharedSupabaseMock(),
 }));
 
 const { app } = await import('../server.js');
@@ -248,6 +329,24 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
     mockClaims.clear();
     mockMatches.clear();
     mockNotifications.clear();
+    mockDynamicSessions.clear();
+    mockOtpStore.clear();
+    mockResetCalls.length = 0;
+    mockAuthAccounts.clear();
+    mockAuthAccounts.set('student1@campus.edu', {
+      id: USER_1_ID,
+      email: 'student1@campus.edu',
+      password: 'Password123!',
+      email_confirmed_at: '2026-01-01T00:00:00.000Z',
+      user_metadata: { name: 'Student One' },
+    });
+    mockAuthAccounts.set('student2@campus.edu', {
+      id: USER_2_ID,
+      email: 'student2@campus.edu',
+      password: 'Password123!',
+      email_confirmed_at: '2026-01-01T00:00:00.000Z',
+      user_metadata: { name: 'Student Two' },
+    });
 
     const p1 = {
       id: USER_1_ID,
@@ -529,5 +628,142 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
       .send({ matchStatus: 'Confirmed' });
     expect(confirmMatch.status).toBe(200);
     expect(confirmMatch.body.data.matchStatus).toBe('Confirmed');
+  });
+
+  // 8. Two-step Password + OTP enforcement & pre-OTP access block
+  it('9. Password+OTP login grants no pre-OTP session, rejects password-only JWTs, and succeeds after OTP verification', async () => {
+    // Wrong password rejected
+    const badPw = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'student1@campus.edu', password: 'WrongPassword!' });
+    expect(badPw.status).toBe(401);
+
+    // Valid password verifies credentials, revokes temp password session, dispatches OTP, returns NO session
+    const step1 = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'student1@campus.edu', password: 'Password123!' });
+    expect(step1.status).toBe(200);
+    expect(step1.body.data.requiresOtp).toBe(true);
+    expect(step1.body.data.otpSent).toBe(true);
+    expect(step1.body.data.session).toBeUndefined();
+
+    // Even if someone holds a password-only JWT from Supabase directly, backend rejects pre-OTP API calls
+    const passwordOnlyJwt = makeMockSupabaseJwt(USER_1_ID, ['password']);
+    mockDynamicSessions.set(passwordOnlyJwt, mockAuthAccounts.get('student1@campus.edu'));
+    const preOtpMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${passwordOnlyJwt}`);
+    expect(preOtpMe.status).toBe(401);
+    expect(preOtpMe.body.code).toBe('OTP_VERIFICATION_REQUIRED');
+
+    // Step 2 OTP verification grants full session and protected endpoint access
+    const issuedCode = mockOtpStore.get('student1@campus.edu').code;
+    const step2 = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student1@campus.edu', token: issuedCode, type: 'email' });
+    expect(step2.status).toBe(200);
+    expect(step2.body.data.session.access_token).toBeTruthy();
+
+    const authedMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${step2.body.data.session.access_token}`);
+    expect(authedMe.status).toBe(200);
+    expect(authedMe.body.data.profile.email).toBe('student1@campus.edu');
+  });
+
+  // 9. Passwordless OTP login, invalid OTP, expired OTP, and resend rate limit
+  it('10. Passwordless OTP supports send/resend/rate-limit and rejects invalid or expired codes', async () => {
+    // Unregistered email rejected cleanly
+    const unknownSend = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ email: 'nobody@campus.edu' });
+    expect(unknownSend.status).toBe(400);
+
+    // First send succeeds
+    const send1 = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ email: 'student2@campus.edu' });
+    expect(send1.status).toBe(200);
+    expect(send1.body.data.otpSent).toBe(true);
+
+    // Invalid OTP code is rejected
+    const invalidOtp = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student2@campus.edu', token: '000000' });
+    expect(invalidOtp.status).toBe(401);
+    expect(invalidOtp.body.code).toBe('OTP_INVALID');
+
+    // Expired OTP is rejected
+    const activeEntry = mockOtpStore.get('student2@campus.edu');
+    activeEntry.expiresAt = Date.now() - 1000;
+    const expiredOtp = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student2@campus.edu', token: activeEntry.code });
+    expect(expiredOtp.status).toBe(401);
+    expect(expiredOtp.body.code).toBe('OTP_EXPIRED');
+
+    // Resend works until rate limit triggers 429
+    const resendOk = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ email: 'student2@campus.edu' });
+    expect(resendOk.status).toBe(200);
+    const resendOk2 = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ email: 'student2@campus.edu' });
+    expect(resendOk2.status).toBe(200);
+    const rateLimited = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ email: 'student2@campus.edu' });
+    expect(rateLimited.status).toBe(429);
+
+    // Valid resent OTP signs user in cleanly and cannot be replayed
+    const freshCode = mockOtpStore.get('student2@campus.edu').code;
+    const verifyOk = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student2@campus.edu', token: freshCode });
+    expect(verifyOk.status).toBe(200);
+    expect(verifyOk.body.data.profile.email).toBe('student2@campus.edu');
+
+    const replayOtp = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student2@campus.edu', token: freshCode });
+    expect(replayOtp.status).toBe(401);
+  });
+
+  // 10. Session persistence sync, one-time welcome email, logout revocation, & password recovery
+  it('11. Session sync sends welcome email once, logout revokes session, and forgot-password triggers recovery', async () => {
+    const p1 = mockProfiles.get(USER_1_ID);
+    p1.welcomeEmailSent = false;
+
+    await request(app).post('/api/auth/otp/send').send({ email: 'student1@campus.edu' });
+    const code = mockOtpStore.get('student1@campus.edu').code;
+    const loginRes = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: 'student1@campus.edu', token: code });
+    const token = loginRes.body.data.session.access_token;
+
+    // Repeated sync-profile calls send welcome email exactly once
+    await request(app).post('/api/auth/sync-profile').set('Authorization', `Bearer ${token}`);
+    await request(app).post('/api/auth/sync-profile').set('Authorization', `Bearer ${token}`);
+    expect(mockSendWelcomeEmail).toHaveBeenCalledTimes(1);
+
+    // Logout revokes token server-side so subsequent protected calls fail with 401
+    const logoutRes = await request(app)
+      .post('/api/auth/logout')
+      .set('Authorization', `Bearer ${token}`);
+    expect(logoutRes.status).toBe(200);
+
+    const afterLogoutMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`);
+    expect(afterLogoutMe.status).toBe(401);
+
+    // Password recovery triggers reset link pointing to /reset-password
+    const forgotRes = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'student1@campus.edu' });
+    expect(forgotRes.status).toBe(200);
+    expect(mockResetCalls).toHaveLength(1);
+    expect(mockResetCalls[0].redirectTo).toContain('/reset-password');
   });
 });

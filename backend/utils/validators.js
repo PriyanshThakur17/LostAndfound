@@ -41,6 +41,27 @@ export const forgotPasswordSchema = z.object({
     .email('Please provide a valid email address'),
 });
 
+export const sendOtpSchema = z.object({
+  email: z
+    .string({ required_error: 'Email is required' })
+    .trim()
+    .toLowerCase()
+    .email('Please provide a valid email address'),
+});
+
+export const verifyOtpSchema = z.object({
+  email: z
+    .string({ required_error: 'Email is required' })
+    .trim()
+    .toLowerCase()
+    .email('Please provide a valid email address'),
+  token: z
+    .string({ required_error: 'Verification code is required' })
+    .trim()
+    .regex(/^\d{6}$/, 'Verification code must be a valid 6-digit numeric OTP.'),
+  type: z.enum(['email', 'signup']).optional().default('email'),
+});
+
 // Strict schema: rejects unknown keys such as `role`, `id`, `emailVerified`
 export const updateProfileSchema = z
   .object({

@@ -73,6 +73,16 @@ export const loginUser = async (data) => {
   return response.data;
 };
 
+export const requestLoginOtpApi = async (email) => {
+  const response = await api.post('/auth/otp/send', { email });
+  return response.data;
+};
+
+export const verifyLoginOtpApi = async ({ email, token, type = 'email' }) => {
+  const response = await api.post('/auth/otp/verify', { email, token, type });
+  return response.data;
+};
+
 export const syncProfileApi = async () => {
   const response = await api.post('/auth/sync-profile');
   return response.data?.data?.profile || null;

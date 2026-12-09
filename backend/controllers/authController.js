@@ -12,9 +12,33 @@ import { sendWelcomeEmail } from '../services/emailService.js';
 import {
   registerSchema,
   loginSchema,
+  sendOtpSchema,
+  verifyOtpSchema,
   forgotPasswordSchema,
   updateProfileSchema,
 } from '../utils/validators.js';
+
+function mapOtpDispatchError(otpError) {
+  const msg = String(otpError?.message || '');
+  const status = otpError?.status || otpError?.statusCode || 400;
+
+  if (status === 429 || /rate limit|only request this after|too many/i.test(msg)) {
+    return {
+      status: 429,
+      message: msg || 'Please wait before requesting another verification code.',
+    };
+  }
+  if (/signups not allowed for otp|user not found|not allowed/i.test(msg)) {
+    return {
+      status: 400,
+      message: 'No registered confirmed account was found for that email address.',
+    };
+  }
+  return {
+    status: status >= 400 && status < 600 ? status : 400,
+    message: msg || 'Unable to send verification code. Please try again.',
+  };
+}
 
 /**
  * POST /api/auth/register
@@ -135,12 +159,15 @@ export const register = async (req, res, next) => {
 
 /**
  * POST /api/auth/login
- * Authenticates via Supabase Auth and returns session + PostgreSQL profile.
+ * Step 1 of Email + Password + OTP login:
+ * Verifies password via Supabase Auth, immediately revokes the password-only
+ * session so no pre-OTP session exists, and dispatches a Supabase Email OTP.
  */
 export const login = async (req, res, next) => {
   try {
     const { email, password } = loginSchema.parse(req.body);
     const supabasePublic = getSupabasePublic();
+    const supabaseAdmin = getSupabaseAdmin();
 
     const { data, error } = await supabasePublic.auth.signInWithPassword({
       email,
@@ -154,6 +181,129 @@ export const login = async (req, res, next) => {
         message: unverified
           ? 'Please verify your email address before signing in.'
           : 'Invalid email or password.',
+      });
+    }
+
+    const supabaseUser = data.user;
+    const isVerified = Boolean(supabaseUser.email_confirmed_at);
+
+    // Revoke the temporary password-only session immediately so full access
+    // is never granted prior to Email OTP verification.
+    if (data.session?.access_token && supabaseAdmin.auth?.admin?.signOut) {
+      await supabaseAdmin.auth.admin.signOut(data.session.access_token).catch(() => {});
+    }
+
+    let profile = await prisma.profile.findUnique({
+      where: { id: supabaseUser.id },
+    });
+
+    if (!profile) {
+      const derivedName =
+        supabaseUser.user_metadata?.name?.trim() || email.split('@')[0];
+      profile = await prisma.profile.create({
+        data: {
+          id: supabaseUser.id,
+          email,
+          name: derivedName,
+          role: 'user',
+          emailVerified: isVerified,
+          welcomeEmailSent: false,
+        },
+      });
+    } else if (profile.emailVerified !== isVerified) {
+      profile = await prisma.profile.update({
+        where: { id: profile.id },
+        data: { emailVerified: isVerified },
+      });
+    }
+
+    // Dispatch one-time Supabase Email OTP for Step 2 verification
+    const { error: otpError } = await supabasePublic.auth.signInWithOtp({
+      email,
+      options: { shouldCreateUser: false },
+    });
+
+    if (otpError) {
+      const mapped = mapOtpDispatchError(otpError);
+      return res.status(mapped.status).json({
+        success: false,
+        message: mapped.message,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password verified. A one-time verification code has been sent to your email.',
+      data: {
+        requiresOtp: true,
+        otpSent: true,
+        email: profile.email,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/**
+ * POST /api/auth/otp/send
+ * Dispatches a passwordless Supabase Email OTP to an existing registered account.
+ */
+export const sendLoginOtp = async (req, res, next) => {
+  try {
+    const { email } = sendOtpSchema.parse(req.body);
+    const supabasePublic = getSupabasePublic();
+
+    const { error } = await supabasePublic.auth.signInWithOtp({
+      email,
+      options: { shouldCreateUser: false },
+    });
+
+    if (error) {
+      const mapped = mapOtpDispatchError(error);
+      return res.status(mapped.status).json({
+        success: false,
+        message: mapped.message,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'A 6-digit verification code has been sent to your email.',
+      data: {
+        otpSent: true,
+        email,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/**
+ * POST /api/auth/otp/verify
+ * Verifies a 6-digit Supabase Email OTP and returns the authenticated session
+ * together with the authoritative PostgreSQL profile.
+ */
+export const verifyLoginOtp = async (req, res, next) => {
+  try {
+    const { email, token, type } = verifyOtpSchema.parse(req.body);
+    const supabasePublic = getSupabasePublic();
+
+    const { data, error } = await supabasePublic.auth.verifyOtp({
+      email,
+      token,
+      type,
+    });
+
+    if (error || !data?.user || !data?.session) {
+      const isExpired = /expired/i.test(error?.message || '');
+      return res.status(401).json({
+        success: false,
+        code: isExpired ? 'OTP_EXPIRED' : 'OTP_INVALID',
+        message: isExpired
+          ? 'Verification code has expired. Please request a new code.'
+          : 'Invalid verification code. Please check the 6-digit code and try again.',
       });
     }
 

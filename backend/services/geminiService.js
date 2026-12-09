@@ -16,7 +16,7 @@ import {
   geminiPairComparisonSchema,
 } from '../utils/member3Validators.js';
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_TIMEOUT_MS = 15000;
 
 function createServiceError(statusCode, message, code) {
@@ -168,7 +168,7 @@ export async function classifyItemImage(file, options = {}) {
   }
 
   const client = getClient(options.client);
-  const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const model = (process.env.GEMINI_MODEL || '').trim() || DEFAULT_MODEL;
   const timeoutMs = Number(options.timeoutMs || process.env.GEMINI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
   const prompt = [
@@ -271,7 +271,7 @@ export async function compareItemsWithGemini(lostItem, foundItem, options = {}) 
 
   try {
     const client = getClient(options.client);
-    const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+    const model = (process.env.GEMINI_MODEL || '').trim() || DEFAULT_MODEL;
     const timeoutMs = Number(options.timeoutMs || process.env.GEMINI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
     const prompt = [

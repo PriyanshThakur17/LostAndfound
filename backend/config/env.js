@@ -81,7 +81,7 @@ export const getEnv = () => ({
   emailFrom: process.env.EMAIL_FROM || 'Campus Lost & Found <onboarding@resend.dev>',
   sendWelcomeEmail: process.env.SEND_WELCOME_EMAIL !== 'false',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  geminiModel: (process.env.GEMINI_MODEL || '').trim() || 'gemini-3.5-flash-lite',
   aiMatchThreshold: Number(process.env.AI_MATCH_THRESHOLD) || 65,
   aiMatchNotifyThreshold: Number(process.env.AI_MATCH_NOTIFY_THRESHOLD) || 75,
 });

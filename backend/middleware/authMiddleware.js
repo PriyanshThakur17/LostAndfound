@@ -12,8 +12,23 @@ import prisma from '../config/prisma.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 
 /**
+ * Decodes the JWT payload after Supabase has verified signature and expiry.
+ * Returns null for non-JWT test tokens or malformed strings.
+ */
+function decodeVerifiedJwtPayload(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Verifies the Bearer access token from Authorization header using Supabase Auth
  * and attaches `req.user` and `req.profile` from PostgreSQL.
+ * Blocks password-only Supabase JWTs that have not completed email OTP verification.
  */
 export const protect = async (req, res, next) => {
   try {
@@ -41,6 +56,23 @@ export const protect = async (req, res, next) => {
         success: false,
         message: 'Invalid or expired access token. Please sign in again.',
       });
+    }
+
+    const jwtPayload = decodeVerifiedJwtPayload(token);
+    if (jwtPayload && Array.isArray(jwtPayload.amr)) {
+      const methods = jwtPayload.amr.map((entry) => entry?.method).filter(Boolean);
+      const hasOtpOrSecondFactor =
+        jwtPayload.aal === 'aal2' ||
+        methods.some((m) => ['otp', 'recovery', 'mfa', 'magiclink'].includes(m));
+      const isPasswordOnly = methods.includes('password') && !hasOtpOrSecondFactor;
+
+      if (isPasswordOnly) {
+        return res.status(401).json({
+          success: false,
+          code: 'OTP_VERIFICATION_REQUIRED',
+          message: 'Email OTP verification is required before accessing protected resources.',
+        });
+      }
     }
 
     const supabaseUser = data.user;

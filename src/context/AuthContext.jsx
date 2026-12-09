@@ -6,7 +6,12 @@
 import { useEffect, useState, useCallback } from 'react';
 import { AuthContext } from './authContextInstance';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { syncProfileApi, logoutUser, requestForgotPassword } from '../services/api';
+import {
+  syncProfileApi,
+  loginUser,
+  logoutUser,
+  requestForgotPassword,
+} from '../services/api';
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
@@ -119,23 +124,55 @@ export function AuthProvider({ children }) {
     };
   };
 
+  // Step 1 of Email + Password + OTP login:
+  // Verifies password via backend (revokes pre-OTP token) & dispatches Email OTP.
+  // Never sets an active session until Step 2 OTP verification succeeds.
   const signIn = async ({ email, password }) => {
     if (!supabase) {
       throw new Error('Supabase frontend environment variables are not configured.');
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.toLowerCase().trim(),
-      password,
+    const normalizedEmail = email.toLowerCase().trim();
+    const res = await loginUser({ email: normalizedEmail, password });
+    return {
+      requiresOtp: true,
+      email: res?.data?.email || normalizedEmail,
+      message:
+        res?.message ||
+        'Password verified. A 6-digit verification code has been sent to your email.',
+    };
+  };
+
+  // Dispatches a passwordless one-time login code via Supabase Email OTP
+  const requestPasswordlessOtp = async (email) => {
+    if (!supabase) {
+      throw new Error('Supabase frontend environment variables are not configured.');
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+    const { error } = await supabase.auth.signInWithOtp({
+      email: normalizedEmail,
+      options: {
+        shouldCreateUser: false,
+      },
     });
 
     if (error) {
-      throw new Error(error.message || 'Invalid email or password.');
+      const msg = String(error.message || '');
+      if (error.status === 429 || /rate limit|only request this after|too many/i.test(msg)) {
+        throw new Error(msg || 'Please wait before requesting another verification code.');
+      }
+      if (/signups not allowed for otp|user not found|not allowed/i.test(msg)) {
+        throw new Error('No registered confirmed account was found for that email address.');
+      }
+      throw new Error(msg || 'Unable to send one-time verification code.');
     }
 
-    setSession(data.session);
-    const loadedProfile = await syncUserProfile(data.session);
-    return { session: data.session, profile: loadedProfile };
+    return {
+      otpSent: true,
+      email: normalizedEmail,
+      message: 'A 6-digit login code has been sent to your email.',
+    };
   };
 
   const resendVerificationEmail = async (email) => {
@@ -199,7 +236,14 @@ export function AuthProvider({ children }) {
     });
 
     if (error) {
-      throw new Error(error.message || 'Invalid or expired verification code.');
+      const msg = String(error.message || '');
+      if (/expired/i.test(msg)) {
+        throw new Error('Verification code has expired. Please request a new code.');
+      }
+      if (error.status === 429 || /rate limit|too many/i.test(msg)) {
+        throw new Error('Too many verification attempts. Please wait a moment and request a new code.');
+      }
+      throw new Error(msg || 'Invalid or expired verification code.');
     }
 
     if (data?.session) {
@@ -245,6 +289,7 @@ export function AuthProvider({ children }) {
     isAdmin: profile?.role === 'admin',
     signUp,
     signIn,
+    requestPasswordlessOtp,
     signOut,
     resendVerificationEmail,
     verifyEmailOtp,

@@ -43,6 +43,7 @@ const Auth = ({ defaultMode = 'login' }) => {
     loading: authLoading,
     signUp,
     signIn,
+    requestPasswordlessOtp,
     signOut,
     resendVerificationEmail,
     verifyEmailOtp,
@@ -76,6 +77,20 @@ const Auth = ({ defaultMode = 'login' }) => {
   const [otpEmail, setOtpEmail] = useState('');
   const [confirmChecking, setConfirmChecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Two-step Password+OTP and Alternative Passwordless Email OTP state (on /login)
+  const [loginMethod, setLoginMethod] = useState('password'); // 'password' | 'passwordless'
+  const [otpChallenge, setOtpChallenge] = useState(null); // { email, flow: 'password-otp' | 'passwordless-otp' }
+  const [loginOtpCode, setLoginOtpCode] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   // Handle Supabase email confirmation & password recovery callbacks (/auth/confirm, /reset-password)
   useEffect(() => {
@@ -166,6 +181,9 @@ const Auth = ({ defaultMode = 'login' }) => {
     setServerError('');
     setSuccessMessage('');
     setPendingConfirmationEmail('');
+    setOtpChallenge(null);
+    setLoginOtpCode('');
+    setLoginMethod('password');
     navigate(targetPath);
   };
 
@@ -196,10 +214,16 @@ const Auth = ({ defaultMode = 'login' }) => {
       }
     }
 
-    if (mode === 'login' || mode === 'register' || mode === 'reset-password') {
+    if (mode === 'login' && loginMethod === 'password') {
       if (!formData.password) {
         newErrors.password = 'Password is required.';
-      } else if ((mode === 'register' || mode === 'reset-password') && formData.password.length < 8) {
+      }
+    }
+
+    if (mode === 'register' || mode === 'reset-password') {
+      if (!formData.password) {
+        newErrors.password = 'Password is required.';
+      } else if (formData.password.length < 8) {
         newErrors.password = 'Password must be at least 8 characters.';
       }
     }
@@ -246,18 +270,34 @@ const Auth = ({ defaultMode = 'login' }) => {
           setTimeout(() => navigate(destination, { replace: true }), 600);
         }
       } else if (mode === 'login') {
-        await signIn({
-          email: formData.email,
-          password: formData.password,
-        });
-        const destination = location.state?.from?.pathname || '/items';
-        navigate(destination, { replace: true });
+        if (loginMethod === 'password') {
+          const result = await signIn({
+            email: formData.email,
+            password: formData.password,
+          });
+          setOtpChallenge({ email: result.email, flow: 'password-otp' });
+          setLoginOtpCode('');
+          setResendCooldown(60);
+          setSuccessMessage(
+            result.message ||
+              `Password verified. A 6-digit verification code has been sent to ${result.email}.`
+          );
+        } else {
+          const result = await requestPasswordlessOtp(formData.email);
+          setOtpChallenge({ email: result.email, flow: 'passwordless-otp' });
+          setLoginOtpCode('');
+          setResendCooldown(60);
+          setSuccessMessage(
+            result.message || `A 6-digit login code has been sent to ${result.email}.`
+          );
+        }
       } else if (mode === 'forgot-password') {
         const res = await forgotPassword(formData.email);
         setSuccessMessage(res.message);
       } else if (mode === 'reset-password') {
         await updatePassword(formData.password);
-        setSuccessMessage('Password updated successfully! Redirecting to sign in...');
+        await signOut();
+        setSuccessMessage('Password updated successfully! Please sign in with your new password.');
         setTimeout(() => navigate('/login', { replace: true }), 1000);
       }
     } catch (err) {
@@ -313,6 +353,52 @@ const Auth = ({ defaultMode = 'login' }) => {
       setOtpCode('');
     } catch (err) {
       setServerError(err.message || 'Invalid or expired 6-digit verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyLoginOtp = async (e) => {
+    e.preventDefault();
+    if (!otpChallenge?.email) return;
+
+    const cleanCode = loginOtpCode.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setServerError('Please enter the valid 6-digit numeric verification code sent to your email.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setServerError('');
+    setSuccessMessage('');
+    try {
+      await verifyEmailOtp({
+        email: otpChallenge.email,
+        token: cleanCode,
+        type: 'email',
+      });
+      setOtpChallenge(null);
+      setLoginOtpCode('');
+      const destination = location.state?.from?.pathname || '/items';
+      navigate(destination, { replace: true });
+    } catch (err) {
+      setServerError(err.message || 'Invalid or expired 6-digit verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendLoginOtp = async () => {
+    if (!otpChallenge?.email || resendCooldown > 0) return;
+    setIsSubmitting(true);
+    setServerError('');
+    setSuccessMessage('');
+    try {
+      await requestPasswordlessOtp(otpChallenge.email);
+      setResendCooldown(60);
+      setSuccessMessage(`A fresh 6-digit verification code has been sent to ${otpChallenge.email}.`);
+    } catch (err) {
+      setServerError(err.message || 'Could not resend verification code. Please try again later.');
     } finally {
       setIsSubmitting(false);
     }
@@ -486,13 +572,18 @@ const Auth = ({ defaultMode = 'login' }) => {
         <div className="auth-header">
           <h1 className="auth-title">
             {mode === 'register' && 'Create Campus Account'}
-            {mode === 'login' && 'Welcome Back'}
+            {mode === 'login' && (otpChallenge ? 'Verify One-Time Code' : loginMethod === 'passwordless' ? 'Passwordless Email Login' : 'Welcome Back')}
             {mode === 'forgot-password' && 'Recover Password'}
             {mode === 'reset-password' && 'Set New Password'}
           </h1>
           <p className="auth-subtitle">
             {mode === 'register' && 'Register with your email to report and claim lost campus items.'}
-            {mode === 'login' && 'Sign in with your verified campus credentials.'}
+            {mode === 'login' &&
+              (otpChallenge
+                ? `Enter the 6-digit verification code sent to ${otpChallenge.email}.`
+                : loginMethod === 'passwordless'
+                ? 'Sign in without a password using a one-time email verification code.'
+                : 'Enter your password, then confirm with a one-time email verification code.')}
             {mode === 'forgot-password' && 'Enter your email address to receive a password reset link.'}
             {mode === 'reset-password' && 'Choose a new password of at least 8 characters.'}
           </p>
@@ -555,112 +646,242 @@ const Auth = ({ defaultMode = 'login' }) => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="auth-form" noValidate>
-          {mode === 'register' && (
-            <div className={`form-field ${errors.name ? 'form-field--error' : ''}`}>
-              <label htmlFor="auth-name" className="form-label">
-                Full Name <span className="form-required">*</span>
+        {mode === 'login' && otpChallenge ? (
+          <form onSubmit={handleVerifyLoginOtp} id="login-otp-panel" className="auth-form" noValidate>
+            <div
+              style={{
+                padding: '0.85rem 1rem',
+                borderRadius: '8px',
+                border: '1px solid #BFDBFE',
+                background: '#EFF6FF',
+                color: '#1E3A8A',
+                fontSize: '0.88rem',
+                marginBottom: '1rem',
+              }}
+            >
+              {otpChallenge.flow === 'password-otp'
+                ? 'Step 2 of 2: Password verified. Session access will be granted only after OTP verification.'
+                : 'Passwordless OTP Login: Enter the 6-digit code sent to your email.'}
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="login-otp-code" className="form-label">
+                6-Digit Verification Code <span className="form-required">*</span>
               </label>
               <input
-                id="auth-name"
-                name="name"
+                id="login-otp-code"
+                name="loginOtpCode"
                 type="text"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="one-time-code"
                 className="form-input"
-                placeholder="Your full name"
-                value={formData.name}
-                onChange={handleChange}
+                placeholder="123456"
+                value={loginOtpCode}
+                onChange={(e) => {
+                  setLoginOtpCode(e.target.value);
+                  if (serverError) setServerError('');
+                }}
                 disabled={isSubmitting}
-                autoComplete="name"
               />
-              {errors.name && <p className="form-error">⚠️ {errors.name}</p>}
             </div>
-          )}
 
-          {(mode === 'login' || mode === 'register' || mode === 'forgot-password') && (
-            <div className={`form-field ${errors.email ? 'form-field--error' : ''}`}>
-              <label htmlFor="auth-email" className="form-label">
-                Email Address <span className="form-required">*</span>
-              </label>
-              <input
-                id="auth-email"
-                name="email"
-                type="email"
-                className="form-input"
-                placeholder="name@campus.edu"
-                value={formData.email}
-                onChange={handleChange}
+            <button
+              type="submit"
+              id="verify-login-otp-btn"
+              className="btn btn--primary btn--full auth-submit-btn"
+              disabled={isSubmitting || !isConfigured}
+            >
+              {isSubmitting ? 'Verifying Code…' : '✓ Verify & Sign In'}
+            </button>
+
+            <div style={{ display: 'flex', gap: '0.6rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                id="resend-login-otp-btn"
+                className="btn btn--outline"
+                style={{ flex: '1 1 160px' }}
+                onClick={handleResendLoginOtp}
+                disabled={isSubmitting || resendCooldown > 0}
+              >
+                {resendCooldown > 0 ? `Resend Code (${resendCooldown}s)` : '📧 Resend Code'}
+              </button>
+              <button
+                type="button"
+                id="cancel-login-otp-btn"
+                className="btn btn--outline"
+                style={{ flex: '1 1 120px' }}
+                onClick={() => {
+                  setOtpChallenge(null);
+                  setLoginOtpCode('');
+                  setServerError('');
+                  setSuccessMessage('');
+                }}
                 disabled={isSubmitting}
-                autoComplete="email"
-              />
-              {errors.email && <p className="form-error">⚠️ {errors.email}</p>}
+              >
+                ← Back
+              </button>
             </div>
-          )}
+          </form>
+        ) : (
+          <>
+            <form onSubmit={handleSubmit} className="auth-form" noValidate>
+              {mode === 'register' && (
+                <div className={`form-field ${errors.name ? 'form-field--error' : ''}`}>
+                  <label htmlFor="auth-name" className="form-label">
+                    Full Name <span className="form-required">*</span>
+                  </label>
+                  <input
+                    id="auth-name"
+                    name="name"
+                    type="text"
+                    className="form-input"
+                    placeholder="Your full name"
+                    value={formData.name}
+                    onChange={handleChange}
+                    disabled={isSubmitting}
+                    autoComplete="name"
+                  />
+                  {errors.name && <p className="form-error">⚠️ {errors.name}</p>}
+                </div>
+              )}
 
-          {(mode === 'login' || mode === 'register' || mode === 'reset-password') && (
-            <div className={`form-field ${errors.password ? 'form-field--error' : ''}`}>
-              <label htmlFor="auth-password" className="form-label">
-                Password <span className="form-required">*</span>
-              </label>
-              <input
-                id="auth-password"
-                name="password"
-                type="password"
-                className="form-input"
-                placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'}
-                value={formData.password}
-                onChange={handleChange}
-                disabled={isSubmitting}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              />
-              {errors.password && <p className="form-error">⚠️ {errors.password}</p>}
-            </div>
-          )}
+              {(mode === 'login' || mode === 'register' || mode === 'forgot-password') && (
+                <div className={`form-field ${errors.email ? 'form-field--error' : ''}`}>
+                  <label htmlFor="auth-email" className="form-label">
+                    Email Address <span className="form-required">*</span>
+                  </label>
+                  <input
+                    id="auth-email"
+                    name="email"
+                    type="email"
+                    className="form-input"
+                    placeholder="name@campus.edu"
+                    value={formData.email}
+                    onChange={handleChange}
+                    disabled={isSubmitting}
+                    autoComplete="email"
+                  />
+                  {errors.email && <p className="form-error">⚠️ {errors.email}</p>}
+                </div>
+              )}
 
-          {(mode === 'register' || mode === 'reset-password') && (
-            <div className={`form-field ${errors.confirmPassword ? 'form-field--error' : ''}`}>
-              <label htmlFor="auth-confirm-password" className="form-label">
-                Confirm Password <span className="form-required">*</span>
-              </label>
-              <input
-                id="auth-confirm-password"
-                name="confirmPassword"
-                type="password"
-                className="form-input"
-                placeholder="Re-enter your password"
-                value={formData.confirmPassword}
-                onChange={handleChange}
-                disabled={isSubmitting}
-                autoComplete="new-password"
-              />
-              {errors.confirmPassword && <p className="form-error">⚠️ {errors.confirmPassword}</p>}
-            </div>
-          )}
+              {((mode === 'login' && loginMethod === 'password') ||
+                mode === 'register' ||
+                mode === 'reset-password') && (
+                <div className={`form-field ${errors.password ? 'form-field--error' : ''}`}>
+                  <label htmlFor="auth-password" className="form-label">
+                    Password <span className="form-required">*</span>
+                  </label>
+                  <input
+                    id="auth-password"
+                    name="password"
+                    type="password"
+                    className="form-input"
+                    placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'}
+                    value={formData.password}
+                    onChange={handleChange}
+                    disabled={isSubmitting}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  />
+                  {errors.password && <p className="form-error">⚠️ {errors.password}</p>}
+                </div>
+              )}
 
-          {mode === 'login' && (
-            <div style={{ textAlign: 'right', marginBottom: '0.75rem' }}>
-              <Link to="/forgot-password" className="auth-switch-link" style={{ fontSize: '0.85rem' }}>
-                Forgot password?
-              </Link>
-            </div>
-          )}
+              {(mode === 'register' || mode === 'reset-password') && (
+                <div className={`form-field ${errors.confirmPassword ? 'form-field--error' : ''}`}>
+                  <label htmlFor="auth-confirm-password" className="form-label">
+                    Confirm Password <span className="form-required">*</span>
+                  </label>
+                  <input
+                    id="auth-confirm-password"
+                    name="confirmPassword"
+                    type="password"
+                    className="form-input"
+                    placeholder="Re-enter your password"
+                    value={formData.confirmPassword}
+                    onChange={handleChange}
+                    disabled={isSubmitting}
+                    autoComplete="new-password"
+                  />
+                  {errors.confirmPassword && (
+                    <p className="form-error">⚠️ {errors.confirmPassword}</p>
+                  )}
+                </div>
+              )}
 
-          <button
-            type="submit"
-            id="auth-submit"
-            className="btn btn--primary btn--full auth-submit-btn"
-            disabled={isSubmitting || !isConfigured}
-          >
-            {isSubmitting
-              ? 'Processing...'
-              : mode === 'register'
-              ? 'Create Account'
-              : mode === 'login'
-              ? 'Sign In'
-              : mode === 'forgot-password'
-              ? 'Send Reset Link'
-              : 'Update Password'}
-          </button>
-        </form>
+              {mode === 'login' && loginMethod === 'password' && (
+                <div style={{ textAlign: 'right', marginBottom: '0.75rem' }}>
+                  <Link
+                    to="/forgot-password"
+                    className="auth-switch-link"
+                    style={{ fontSize: '0.85rem' }}
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                id="auth-submit"
+                className="btn btn--primary btn--full auth-submit-btn"
+                disabled={isSubmitting || !isConfigured}
+              >
+                {isSubmitting
+                  ? 'Processing...'
+                  : mode === 'register'
+                  ? 'Create Account'
+                  : mode === 'login'
+                  ? loginMethod === 'passwordless'
+                    ? '📧 Send Login OTP Code'
+                    : 'Continue with Email OTP →'
+                  : mode === 'forgot-password'
+                  ? 'Send Reset Link'
+                  : 'Update Password'}
+              </button>
+            </form>
+
+            {mode === 'login' && (
+              <div style={{ marginTop: '1rem', textAlign: 'center' }}>
+                <div className="auth-demo-divider">
+                  <span>or</span>
+                </div>
+                {loginMethod === 'password' ? (
+                  <button
+                    type="button"
+                    id="try-another-way-btn"
+                    className="btn btn--outline btn--full"
+                    onClick={() => {
+                      setLoginMethod('passwordless');
+                      setErrors({});
+                      setServerError('');
+                      setSuccessMessage('');
+                    }}
+                    disabled={isSubmitting}
+                  >
+                    🔑 Try another way to log in
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    id="use-password-login-btn"
+                    className="btn btn--outline btn--full"
+                    onClick={() => {
+                      setLoginMethod('password');
+                      setErrors({});
+                      setServerError('');
+                      setSuccessMessage('');
+                    }}
+                    disabled={isSubmitting}
+                  >
+                    🔐 Use password + verification code instead
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
 
         <div className="auth-footer">
           {mode === 'login' && (

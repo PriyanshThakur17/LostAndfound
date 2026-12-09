@@ -59,6 +59,7 @@ const createMockSupabaseClient = () => ({
       const accessToken = `valid-token-${user.id}`;
       mockAuthUsers.set(normalized, user);
       mockTokens.set(accessToken, user);
+      createdAuthUserIds.add(user.id);
       return {
         data: { user, session: { access_token: accessToken } },
         error: null,
@@ -88,20 +89,47 @@ const { app } = await import('../server.js');
 const { connectDB, disconnectDB } = await import('../config/db.js');
 const { default: prisma } = await import('../config/prisma.js');
 
+const AUTH_SUITE_EMAILS = [
+  'parth.test@campus.edu',
+  'duplicate@campus.edu',
+  'verified@campus.edu',
+  'normal.user@campus.edu',
+];
+const createdAuthUserIds = new Set();
+
+async function cleanupAuthSuiteProfiles() {
+  const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '').toLowerCase();
+  if (!dbName.includes('test')) {
+    throw new Error(`Refusing cleanup on non-test database: "${dbName}"`);
+  }
+
+  const ids = [...createdAuthUserIds];
+  await prisma.profile.deleteMany({
+    where: {
+      OR: [
+        { email: { in: AUTH_SUITE_EMAILS } },
+        ...(ids.length > 0 ? [{ id: { in: ids } }] : []),
+      ],
+    },
+  });
+  createdAuthUserIds.clear();
+}
+
 describe('Parth — PostgreSQL, Prisma & Supabase Auth Security Suite (5 Tests)', () => {
   beforeAll(async () => {
     await connectDB();
+    await cleanupAuthSuiteProfiles();
   });
 
   beforeEach(async () => {
     mockAuthUsers.clear();
     mockTokens.clear();
     mockResendSend.mockClear();
-    await prisma.profile.deleteMany({});
+    await cleanupAuthSuiteProfiles();
   });
 
   afterAll(async () => {
-    await prisma.profile.deleteMany({});
+    await cleanupAuthSuiteProfiles();
     await disconnectDB();
   });
 
