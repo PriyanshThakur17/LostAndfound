@@ -241,7 +241,7 @@ export const reviewClaim = async (req, res, next) => {
       });
     }
 
-    if (existingClaim.claimantId === req.user.id && !isOwner) {
+    if (existingClaim.claimantId === req.user.id) {
       return res.status(403).json({
         success: false,
         message: 'Forbidden. Users cannot approve or reject their own claims.',

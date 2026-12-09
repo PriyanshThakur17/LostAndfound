@@ -11,6 +11,7 @@
 import prisma from '../config/prisma.js';
 import {
   sendKeywordMatchAlertEmail,
+  sendFoundReporterMatchAlertEmail,
   sendNewClaimOwnerEmail,
   sendClaimApprovedEmail,
   sendClaimRejectedEmail,
@@ -159,9 +160,10 @@ export async function createNotificationOnce({
 
 /**
  * Generates keyword-based alerts when a new lost or found item is created.
- * - Always notifies the owner of the matching `lost` report.
- * - Deduplicates alerts via `match:${lostItem.id}:${foundItem.id}` so repeated
- *   invocations do not spam notifications or emails.
+ * - Notifies and emails BOTH the matching lost-item reporter and found-item reporter.
+ * - Works regardless of whether the lost or found item was created first.
+ * - Deduplicates alerts via `(userId, dedupeKey)` and prevents duplicate copies
+ *   if both records belong to the same user.
  *
  * @param {Object} newItem
  * @returns {Promise<Array<Object>>} Newly created notifications
@@ -187,13 +189,12 @@ export async function processItemKeywordMatches(newItem) {
 
   if (candidates.length === 0) return [];
 
-  let newItemOwner = null;
-  if (newItem.type === 'lost') {
-    newItemOwner = await prisma.profile.findUnique({
-      where: { id: newItem.createdById },
-      select: { id: true, name: true, email: true },
-    });
-  }
+  const newItemOwner = await prisma.profile.findUnique({
+    where: { id: newItem.createdById },
+    select: { id: true, name: true, email: true },
+  });
+
+  if (!newItemOwner) return [];
 
   const createdNotifications = [];
 
@@ -201,34 +202,64 @@ export async function processItemKeywordMatches(newItem) {
     const lostItem = newItem.type === 'lost' ? newItem : candidate;
     const foundItem = newItem.type === 'found' ? newItem : candidate;
     const lostOwner = newItem.type === 'lost' ? newItemOwner : candidate.createdBy;
-
-    if (!lostOwner) continue;
+    const foundOwner = newItem.type === 'found' ? newItemOwner : candidate.createdBy;
 
     const { matchedKeywords } = computeKeywordOverlap(lostItem, foundItem);
     if (matchedKeywords.length === 0) continue;
 
+    const topKeywords = matchedKeywords.slice(0, 5);
     const dedupeKey = `match:${lostItem.id}:${foundItem.id}`;
-    const { created, notification } = await createNotificationOnce({
-      userId: lostOwner.id,
-      type: 'keyword_match',
-      title: `Possible match for "${lostItem.title}"`,
-      message: `A found item "${foundItem.title}" (${foundItem.location}) matched keywords: ${matchedKeywords.slice(0, 5).join(', ')}.`,
-      itemId: lostItem.id,
-      matchedItemId: foundItem.id,
-      dedupeKey,
-    });
 
-    if (created && notification) {
-      createdNotifications.push(notification);
-      await sendKeywordMatchAlertEmail({
-        to: lostOwner.email,
-        ownerName: lostOwner.name,
-        lostItemTitle: lostItem.title,
-        foundItemTitle: foundItem.title,
-        foundLocation: foundItem.location,
-        foundItemId: foundItem.id,
-        matchedKeywords: matchedKeywords.slice(0, 5),
+    // 1. Notify and email the lost-item reporter
+    if (lostOwner) {
+      const { created, notification } = await createNotificationOnce({
+        userId: lostOwner.id,
+        type: 'keyword_match',
+        title: `Possible match for "${lostItem.title}"`,
+        message: `A found item "${foundItem.title}" (${foundItem.location}) matched keywords: ${topKeywords.join(', ')}.`,
+        itemId: lostItem.id,
+        matchedItemId: foundItem.id,
+        dedupeKey,
       });
+
+      if (created && notification) {
+        createdNotifications.push(notification);
+        await sendKeywordMatchAlertEmail({
+          to: lostOwner.email,
+          ownerName: lostOwner.name,
+          lostItemTitle: lostItem.title,
+          foundItemTitle: foundItem.title,
+          foundLocation: foundItem.location,
+          foundItemId: foundItem.id,
+          matchedKeywords: topKeywords,
+        });
+      }
+    }
+
+    // 2. Notify and email the found-item reporter (avoid duplicate delivery if same user)
+    if (foundOwner && foundOwner.id !== lostOwner?.id) {
+      const { created, notification } = await createNotificationOnce({
+        userId: foundOwner.id,
+        type: 'keyword_match',
+        title: `Possible owner match for "${foundItem.title}"`,
+        message: `A lost item "${lostItem.title}" (${lostItem.location}) matched keywords: ${topKeywords.join(', ')}.`,
+        itemId: foundItem.id,
+        matchedItemId: lostItem.id,
+        dedupeKey,
+      });
+
+      if (created && notification) {
+        createdNotifications.push(notification);
+        await sendFoundReporterMatchAlertEmail({
+          to: foundOwner.email,
+          finderName: foundOwner.name,
+          lostItemTitle: lostItem.title,
+          lostLocation: lostItem.location,
+          foundItemTitle: foundItem.title,
+          lostItemId: lostItem.id,
+          matchedKeywords: topKeywords,
+        });
+      }
     }
   }
 

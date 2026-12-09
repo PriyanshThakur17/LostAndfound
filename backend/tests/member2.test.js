@@ -13,12 +13,45 @@ import { jest, describe, it, expect, beforeAll, beforeEach, afterAll } from '@je
 import crypto from 'crypto';
 import request from 'supertest';
 
-// Configure isolated test environment BEFORE importing app/db modules
+// Configure isolated test environment BEFORE importing app/db modules.
+// NEVER fall back to production DATABASE_URL.
+const DEFAULT_TEST_DB_URL = 'postgresql://parthgoyal@127.0.0.1:5432/campus_lost_found_test';
+
+function assertSafeTestDatabaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    throw new Error('Test aborted: isolated test database URL is missing.');
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Test aborted: isolated test database URL is malformed.');
+  }
+
+  const hostname = (parsed.hostname || '').toLowerCase();
+  const dbName = parsed.pathname.replace(/^\//, '').toLowerCase();
+
+  if (hostname.includes('supabase.co') || hostname.includes('supabase.com')) {
+    throw new Error(`Test aborted: refusing to run Member 2 tests against Supabase host "${hostname}".`);
+  }
+
+  const isLocalHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+  if (!isLocalHost && !dbName.includes('test')) {
+    throw new Error(`Test aborted: database "${dbName}" on "${hostname}" is not clearly a test database.`);
+  }
+
+  if (!dbName.includes('test')) {
+    throw new Error(`Test aborted: database name "${dbName}" must identify a test database (e.g. campus_lost_found_test).`);
+  }
+
+  return rawUrl;
+}
+
 process.env.NODE_ENV = 'test';
-process.env.DATABASE_URL =
-  process.env.TEST_DATABASE_URL ||
-  process.env.DATABASE_URL ||
-  'postgresql://parthgoyal@127.0.0.1:5432/campus_lost_found_test';
+process.env.DATABASE_URL = assertSafeTestDatabaseUrl(
+  process.env.TEST_DATABASE_URL || DEFAULT_TEST_DB_URL
+);
 process.env.DIRECT_URL = process.env.DATABASE_URL;
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://test-project.supabase.co';
 process.env.SUPABASE_PUBLISHABLE_KEY = process.env.SUPABASE_PUBLISHABLE_KEY || 'test-publishable-key';
@@ -126,6 +159,15 @@ async function createTestUser({ name, email, role = 'user' }) {
 
 async function cleanupIsolatedTestData() {
   if (createdTestUserIds.size === 0) return;
+
+  // Double-verify we are connected exclusively to the isolated test DB before any deleteMany
+  assertSafeTestDatabaseUrl(process.env.DATABASE_URL);
+  const rows = await prisma.$queryRaw`SELECT current_database() AS db`;
+  const activeDb = String(rows?.[0]?.db || '').toLowerCase();
+  if (!activeDb.includes('test')) {
+    throw new Error(`Refusing cleanup on non-test database: "${activeDb}"`);
+  }
+
   const userIds = [...createdTestUserIds];
 
   await prisma.notification.deleteMany({
@@ -215,6 +257,50 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
     expect(res.body.data.status).toBe('Open');
     expect(res.body.data.createdById).toBe(owner.profile.id);
     expect(res.body.data.createdById).not.toBe(spoofedId);
+
+    const itemId = res.body.data.id;
+
+    // Owner can edit permitted details on an Open item
+    const editRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ location: 'Block A' });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.data.location).toBe('Block A');
+
+    // Owner cannot directly set item status to Claimed
+    const claimBypassRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ status: 'Claimed' });
+    expect(claimBypassRes.status).toBe(403);
+
+    // Owner can archive Open item, but cannot reopen it directly
+    const archiveRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ status: 'Archived' });
+    expect(archiveRes.status).toBe(200);
+    expect(archiveRes.body.data.status).toBe('Archived');
+
+    const ownerReopenRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ status: 'Open' });
+    expect(ownerReopenRes.status).toBe(403);
+
+    // Admin can reopen an archived item via status-only update
+    const admin = await createTestUser({
+      name: 'Registry Admin',
+      email: `admin.${Date.now()}@pukhraj.test.campus.edu`,
+      role: 'admin',
+    });
+    const adminReopenRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ status: 'Open' });
+    expect(adminReopenRes.status).toBe(200);
+    expect(adminReopenRes.body.data.status).toBe('Open');
   });
 
   it('2. Private image upload validation rejects invalid MIME types and oversized files while accepting valid images', async () => {
@@ -411,19 +497,59 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
     expect(updatedItem.status).toBe('Claimed');
     expect(dbClaim1.status).toBe('Approved');
     expect(dbClaim2.status).toBe('Rejected');
+
+    // Claimed item cannot be reopened by owner
+    const reopenClaimedRes = await request(app)
+      .patch(`/api/items/${itemId}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ status: 'Open' });
+    expect(reopenClaimedRes.status).toBe(403);
+
+    // Even an admin cannot self-approve a claim they submitted
+    const adminClaimant = await createTestUser({
+      name: 'Admin Claimant',
+      email: `adminclaimant.${Date.now()}@pukhraj.test.campus.edu`,
+      role: 'admin',
+    });
+    const item2Res = await request(app)
+      .post('/api/items')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        type: 'found',
+        title: 'Found Titanium Glasses',
+        category: 'Accessories',
+        description: 'Found on bench near Main Gate security cabin.',
+        location: 'Main Gate',
+        date: '2026-12-08',
+      });
+    const adminClaimRes = await request(app)
+      .post('/api/claims')
+      .set('Authorization', `Bearer ${adminClaimant.token}`)
+      .send({
+        itemId: item2Res.body.data.id,
+        verificationAnswers: { itemColor: 'Gunmetal', uniqueFeature: 'Blue hinge screw' },
+      });
+    expect(adminClaimRes.status).toBe(201);
+
+    const adminSelfApprove = await request(app)
+      .patch(`/api/claims/${adminClaimRes.body.data.id}`)
+      .set('Authorization', `Bearer ${adminClaimant.token}`)
+      .send({ status: 'Approved' });
+    expect(adminSelfApprove.status).toBe(403);
   });
 
-  it('5. Keyword alert creates deduplicated persistent notifications and invokes mocked sendEmail() once', async () => {
+  it('5. Keyword alert sends deduplicated two-party notifications & emails in both directions without false positives', async () => {
+    const suffix = Date.now();
     const lostOwner = await createTestUser({
       name: 'Lost Owner',
-      email: `lostowner.${Date.now()}@pukhraj.test.campus.edu`,
+      email: `lostowner.${suffix}@pukhraj.test.campus.edu`,
     });
     const finder = await createTestUser({
       name: 'Finder User',
-      email: `finderuser.${Date.now()}@pukhraj.test.campus.edu`,
+      email: `finderuser.${suffix}@pukhraj.test.campus.edu`,
     });
 
-    // 1. User reports a lost item
+    // Direction A: Lost reported first, then matching Found reported
     const lostRes = await request(app)
       .post('/api/items')
       .set('Authorization', `Bearer ${lostOwner.token}`)
@@ -437,7 +563,22 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
       });
     expect(lostRes.status).toBe(201);
 
-    // 2. Another user reports a matching found item
+    // Non-matching unrelated found item must not trigger any notifications or emails
+    const unrelatedRes = await request(app)
+      .post('/api/items')
+      .set('Authorization', `Bearer ${finder.token}`)
+      .send({
+        type: 'found',
+        title: 'Stainless Steel Flask',
+        category: 'Other',
+        description: 'Silver insulated flask picked up outside Sports Complex.',
+        location: 'Sports Complex',
+        date: '2026-12-08',
+      });
+    expect(unrelatedRes.status).toBe(201);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+
+    // Matching found item triggers TWO-PARTY notifications & emails
     const foundRes = await request(app)
       .post('/api/items')
       .set('Authorization', `Bearer ${finder.token}`)
@@ -451,30 +592,94 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
       });
     expect(foundRes.status).toBe(201);
 
-    // Expect exactly 1 keyword match notification & 1 mocked email call
-    expect(mockSendEmail).toHaveBeenCalledTimes(1);
-    expect(mockSendEmail.mock.calls[0][0].to).toBe(lostOwner.profile.email);
+    // Public item APIs must not expose reporter emails
+    const publicListRes = await request(app).get('/api/items');
+    expect(publicListRes.status).toBe(200);
+    for (const listed of publicListRes.body.data) {
+      expect(listed.createdBy?.email).toBeUndefined();
+    }
+
+    // Both lost reporter AND found reporter receive one email each
+    expect(mockSendEmail).toHaveBeenCalledTimes(2);
+    const recipientsA = mockSendEmail.mock.calls.map((c) => c[0].to);
+    expect(recipientsA).toContain(lostOwner.profile.email);
+    expect(recipientsA).toContain(finder.profile.email);
 
     // Re-running keyword match processor must deduplicate (no extra DB rows or emails)
     await processItemKeywordMatches(foundRes.body.data);
-    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    expect(mockSendEmail).toHaveBeenCalledTimes(2);
 
-    const notifRes = await request(app)
-      .get('/api/notifications')
-      .set('Authorization', `Bearer ${lostOwner.token}`);
+    const [lostNotifRes, finderNotifRes] = await Promise.all([
+      request(app).get('/api/notifications').set('Authorization', `Bearer ${lostOwner.token}`),
+      request(app).get('/api/notifications').set('Authorization', `Bearer ${finder.token}`),
+    ]);
 
-    expect(notifRes.status).toBe(200);
-    expect(notifRes.body.data.unreadCount).toBe(1);
-    expect(notifRes.body.data.notifications).toHaveLength(1);
-    expect(notifRes.body.data.notifications[0].type).toBe('keyword_match');
+    expect(lostNotifRes.status).toBe(200);
+    expect(lostNotifRes.body.data.unreadCount).toBe(1);
+    expect(lostNotifRes.body.data.notifications).toHaveLength(1);
+    expect(lostNotifRes.body.data.notifications[0].type).toBe('keyword_match');
+
+    expect(finderNotifRes.status).toBe(200);
+    expect(finderNotifRes.body.data.unreadCount).toBe(1);
+    expect(finderNotifRes.body.data.notifications).toHaveLength(1);
+    expect(finderNotifRes.body.data.notifications[0].type).toBe('keyword_match');
 
     // Mark notification as read
-    const notifId = notifRes.body.data.notifications[0].id;
+    const notifId = lostNotifRes.body.data.notifications[0].id;
     const markRes = await request(app)
       .patch(`/api/notifications/${notifId}`)
       .set('Authorization', `Bearer ${lostOwner.token}`)
       .send({ isRead: true });
     expect(markRes.status).toBe(200);
     expect(markRes.body.data.isRead).toBe(true);
+
+    // Direction B: Found reported first, then matching Lost reported
+    mockSendEmail.mockClear();
+    const finder2 = await createTestUser({
+      name: 'Finder Two',
+      email: `finder2.${suffix}@pukhraj.test.campus.edu`,
+    });
+    const lostOwner2 = await createTestUser({
+      name: 'Lost Owner Two',
+      email: `lostowner2.${suffix}@pukhraj.test.campus.edu`,
+    });
+
+    const foundFirstRes = await request(app)
+      .post('/api/items')
+      .set('Authorization', `Bearer ${finder2.token}`)
+      .send({
+        type: 'found',
+        title: 'Casio Scientific FX991EX',
+        category: 'Electronics',
+        description: 'Found grey Casio calculator inside Block B lab desk.',
+        location: 'Block B',
+        date: '2026-12-08',
+      });
+    expect(foundFirstRes.status).toBe(201);
+
+    const lostSecondRes = await request(app)
+      .post('/api/items')
+      .set('Authorization', `Bearer ${lostOwner2.token}`)
+      .send({
+        type: 'lost',
+        title: 'Lost Casio Calculator',
+        category: 'Electronics',
+        description: 'Left my Casio calculator inside Block B computer lab.',
+        location: 'Block B',
+        date: '2026-12-08',
+      });
+    expect(lostSecondRes.status).toBe(201);
+
+    expect(mockSendEmail).toHaveBeenCalledTimes(2);
+    const recipientsB = mockSendEmail.mock.calls.map((c) => c[0].to);
+    expect(recipientsB).toContain(lostOwner2.profile.email);
+    expect(recipientsB).toContain(finder2.profile.email);
+
+    const [lost2Notifs, finder2Notifs] = await Promise.all([
+      request(app).get('/api/notifications').set('Authorization', `Bearer ${lostOwner2.token}`),
+      request(app).get('/api/notifications').set('Authorization', `Bearer ${finder2.token}`),
+    ]);
+    expect(lost2Notifs.body.data.unreadCount).toBe(1);
+    expect(finder2Notifs.body.data.unreadCount).toBe(1);
   });
 });

@@ -237,9 +237,67 @@ export const updateItem = async (req, res, next) => {
     }
 
     const parsed = hasBodyUpdates ? updateItemSchema.parse(req.body) : {};
-    const { removeImage, ...fieldUpdates } = parsed;
+    const { removeImage, status: requestedStatus, ...detailUpdates } = parsed;
+    const hasDetailEdits =
+      Object.keys(detailUpdates).length > 0 ||
+      Boolean(req.file) ||
+      removeImage === true ||
+      removeImage === 'true';
 
-    const updateData = { ...fieldUpdates };
+    // Non-admin owners cannot edit Claimed or Archived items via normal edit requests
+    if (!isAdmin && existing.status !== 'Open') {
+      return res.status(403).json({
+        success: false,
+        message:
+          existing.status === 'Claimed'
+            ? 'Forbidden. Claimed items cannot be reopened or modified by the owner.'
+            : 'Forbidden. Archived items cannot be reopened or edited by the owner; contact an administrator.',
+      });
+    }
+
+    if (requestedStatus !== undefined) {
+      if (requestedStatus === 'Claimed') {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Forbidden. Item status cannot be set to Claimed directly; an approved claim is required.',
+        });
+      }
+
+      if (requestedStatus === 'Open' && existing.status !== 'Open') {
+        if (!isAdmin) {
+          return res.status(403).json({
+            success: false,
+            message: 'Forbidden. Only an administrator can reopen an item.',
+          });
+        }
+        if (existing.status === 'Claimed') {
+          return res.status(403).json({
+            success: false,
+            message: 'Forbidden. Claimed items cannot be arbitrarily reopened.',
+          });
+        }
+        if (hasDetailEdits) {
+          return res.status(400).json({
+            success: false,
+            message:
+              'Reopening an archived item must be submitted as a dedicated status-only action without arbitrary detail edits.',
+          });
+        }
+      }
+
+      if (requestedStatus === 'Archived' && existing.status === 'Claimed' && !isAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden. Only an administrator can archive a claimed item.',
+        });
+      }
+    }
+
+    const updateData = {
+      ...detailUpdates,
+      ...(requestedStatus !== undefined ? { status: requestedStatus } : {}),
+    };
 
     if (req.file) {
       newUploadedPath = await uploadItemImageToStorage(req.file, existing.createdById);

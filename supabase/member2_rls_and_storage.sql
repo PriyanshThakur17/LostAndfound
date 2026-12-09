@@ -125,6 +125,8 @@ ALTER TABLE public.items FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "items_select_public" ON public.items;
 DROP POLICY IF EXISTS "items_insert_authenticated_own" ON public.items;
 DROP POLICY IF EXISTS "items_update_owner_or_admin" ON public.items;
+DROP POLICY IF EXISTS "items_update_owner_restricted" ON public.items;
+DROP POLICY IF EXISTS "items_update_admin" ON public.items;
 DROP POLICY IF EXISTS "items_delete_owner_or_admin" ON public.items;
 
 CREATE POLICY "items_select_public"
@@ -142,18 +144,26 @@ CREATE POLICY "items_insert_authenticated_own"
     AND status = 'Open'::public."ItemStatus"
   );
 
-CREATE POLICY "items_update_owner_or_admin"
+-- Owners may edit their own Open items or archive them, but cannot set Claimed or reopen
+CREATE POLICY "items_update_owner_restricted"
   ON public.items
   FOR UPDATE
   TO authenticated
   USING (
     auth.uid() = created_by_id
-    OR public.is_admin()
+    AND status = 'Open'::public."ItemStatus"
   )
   WITH CHECK (
     auth.uid() = created_by_id
-    OR public.is_admin()
+    AND status IN ('Open'::public."ItemStatus", 'Archived'::public."ItemStatus")
   );
+
+CREATE POLICY "items_update_admin"
+  ON public.items
+  FOR UPDATE
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 CREATE POLICY "items_delete_owner_or_admin"
   ON public.items
@@ -218,21 +228,27 @@ CREATE POLICY "claims_update_owner_or_admin"
   FOR UPDATE
   TO authenticated
   USING (
-    public.is_admin()
-    OR EXISTS (
-      SELECT 1
-      FROM public.items i
-      WHERE i.id = item_id
-        AND i.created_by_id = auth.uid()
+    claimant_id <> auth.uid()
+    AND (
+      public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.items i
+        WHERE i.id = item_id
+          AND i.created_by_id = auth.uid()
+      )
     )
   )
   WITH CHECK (
-    public.is_admin()
-    OR EXISTS (
-      SELECT 1
-      FROM public.items i
-      WHERE i.id = item_id
-        AND i.created_by_id = auth.uid()
+    claimant_id <> auth.uid()
+    AND (
+      public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.items i
+        WHERE i.id = item_id
+          AND i.created_by_id = auth.uid()
+      )
     )
   );
 

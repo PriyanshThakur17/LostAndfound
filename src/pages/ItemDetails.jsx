@@ -359,7 +359,7 @@ const ItemDetails = () => {
                 </p>
               )}
               <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                {status !== 'Claimed' && (
+                {((status === 'Open' && canManageItem) || (status === 'Archived' && isAdmin)) && (
                   <button
                     type="button"
                     className="btn btn--outline"

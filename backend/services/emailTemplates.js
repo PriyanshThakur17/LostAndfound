@@ -222,3 +222,46 @@ export async function sendKeywordMatchAlertEmail({
     text,
   });
 }
+
+/**
+ * 5. Matching keyword alert -> sent to the reporter of the matching found item.
+ */
+export async function sendFoundReporterMatchAlertEmail({
+  to,
+  finderName,
+  lostItemTitle,
+  lostLocation,
+  foundItemTitle,
+  lostItemId,
+  matchedKeywords,
+}) {
+  const safeFinder = escapeHtml(finderName || 'Campus Member');
+  const safeLostTitle = escapeHtml(lostItemTitle);
+  const safeFoundTitle = escapeHtml(foundItemTitle);
+  const safeLocation = escapeHtml(lostLocation || 'Campus');
+  const safeKeywords = Array.isArray(matchedKeywords) && matchedKeywords.length > 0
+    ? `<p><strong>Matched Keywords:</strong> ${escapeHtml(matchedKeywords.join(', '))}</p>`
+    : '';
+  const itemUrl = `${getFrontendUrl()}/item/${encodeURIComponent(lostItemId)}`;
+
+  const html = wrapEmailLayout(
+    'Possible Owner Match for Your Found Item',
+    `
+      <p>Hi ${safeFinder},</p>
+      <p>A lost item report (<strong>${safeLostTitle}</strong> near <strong>${safeLocation}</strong>) shares keywords with the found item you reported: <strong>${safeFoundTitle}</strong>.</p>
+      ${safeKeywords}
+      <p>The lost-item reporter has been notified and may submit a verification claim on your found report soon.</p>
+    `,
+    'View Lost Report',
+    itemUrl
+  );
+
+  const text = `Hi ${finderName || 'Campus Member'}, a lost report "${lostItemTitle}" (${lostLocation}) matches keywords with your found item "${foundItemTitle}". View it at ${itemUrl}.`;
+
+  return safeSendEmail({
+    to,
+    subject: `Possible Owner Match: ${String(lostItemTitle).slice(0, 80)}`,
+    html,
+    text,
+  });
+}
