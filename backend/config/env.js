@@ -27,6 +27,10 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   SEND_WELCOME_EMAIL: z.enum(['true', 'false']).default('true'),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().optional(),
+  AI_MATCH_THRESHOLD: z.coerce.number().min(0).max(100).default(65),
+  AI_MATCH_NOTIFY_THRESHOLD: z.coerce.number().min(0).max(100).default(75),
 });
 
 /**
@@ -58,4 +62,8 @@ export const getEnv = () => ({
   resendApiKey: process.env.RESEND_API_KEY || '',
   emailFrom: process.env.EMAIL_FROM || 'Campus Lost & Found <onboarding@resend.dev>',
   sendWelcomeEmail: process.env.SEND_WELCOME_EMAIL !== 'false',
+  geminiApiKey: process.env.GEMINI_API_KEY || '',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  aiMatchThreshold: Number(process.env.AI_MATCH_THRESHOLD) || 65,
+  aiMatchNotifyThreshold: Number(process.env.AI_MATCH_NOTIFY_THRESHOLD) || 75,
 });

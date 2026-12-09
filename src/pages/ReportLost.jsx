@@ -5,6 +5,7 @@ import { validateLostForm, validateImageFile } from '../utils/validation';
 import { formatBytes } from '../utils/helpers';
 import { createItem } from '../services/api';
 import { useAuth } from '../context/useAuth';
+import AiImageSuggestion from '../components/AiImageSuggestion';
 
 /**
  * ReportLost Component — Member 1 Responsibility
@@ -87,6 +88,15 @@ function ReportLost() {
     } finally {
       setIsCompressing(false);
     }
+  };
+
+  const handleApplyAiSuggestions = (suggestion) => {
+    setFormData((prev) => ({
+      ...prev,
+      category: suggestion.category || prev.category,
+      description: suggestion.description || prev.description,
+    }));
+    setErrors((prev) => ({ ...prev, category: '', description: '' }));
   };
 
   // Clear selected image
@@ -436,6 +446,12 @@ function ReportLost() {
                   {errors.image}
                 </span>
               )}
+
+              <AiImageSuggestion
+                imageFile={imageFile}
+                isAuthenticated={isAuthenticated}
+                onApplySuggestions={handleApplyAiSuggestions}
+              />
             </div>
 
             {/* Action Buttons */}

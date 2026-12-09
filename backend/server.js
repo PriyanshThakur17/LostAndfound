@@ -22,6 +22,8 @@ import authRoutes from './routes/authRoutes.js';
 import itemRoutes from './routes/itemRoutes.js';
 import claimRoutes from './routes/claimRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import aiRoutes from './routes/aiRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -113,8 +115,9 @@ export function createApp() {
   app.use('/api/claims', claimRoutes);
   app.use('/api/notifications', notificationRoutes);
 
-  // Handover placeholder for Asnsh:
-  // app.use('/api/admin', adminRoutes);          // Asnsh (Admin Dashboard & AI Matching)
+  // Mounted API routes (Asnsh — Gemini AI & Admin Dashboard)
+  app.use('/api/ai', aiRoutes);
+  app.use('/api/admin', adminRoutes);
 
   // Unknown API route handler + centralized error handler
   app.use('/api/*', notFound);

@@ -11,6 +11,7 @@ import {
   attachSignedImageUrls,
 } from '../services/storageService.js';
 import { processItemKeywordMatches } from '../services/notificationService.js';
+import { findAndSaveMatchesForItem } from '../services/aiMatchingService.js';
 import {
   uuidParamSchema,
   createItemSchema,
@@ -180,6 +181,15 @@ export const createItem = async (req, res, next) => {
     } catch (notifErr) {
       if (process.env.NODE_ENV !== 'test') {
         console.warn('[Items] Keyword match alert warning:', notifErr.message);
+      }
+    }
+
+    // Run AI-powered matching & persist LostFoundMatch records safely
+    try {
+      await findAndSaveMatchesForItem(createdItem);
+    } catch (aiMatchErr) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn('[Items] AI match warning:', aiMatchErr.message);
       }
     }
 

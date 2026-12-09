@@ -8,6 +8,7 @@ import ReportLost from './pages/ReportLost';
 import ReportFound from './pages/ReportFound';
 import ItemDetails from './pages/ItemDetails';
 import MyClaims from './pages/MyClaims';
+import AdminDashboard from './pages/AdminDashboard';
 import Auth from './pages/Auth';
 
 /**
@@ -45,6 +46,14 @@ const App = () => {
             element={
               <ProtectedRoute>
                 <MyClaims />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminDashboard />
               </ProtectedRoute>
             }
           />

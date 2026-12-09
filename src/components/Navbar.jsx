@@ -20,7 +20,7 @@ const Navbar = () => {
   const [notifError, setNotifError] = useState('');
   const notifRef = useRef(null);
 
-  const { isAuthenticated, profile, user, signOut } = useAuth();
+  const { isAuthenticated, isAdmin, profile, user, signOut } = useAuth();
   const navigate = useNavigate();
 
   const toggleMenu = () => setMenuOpen((prev) => !prev);
@@ -226,6 +226,19 @@ const Navbar = () => {
             id="nav-my-claims"
           >
             📋 My Claims
+          </NavLink>
+        )}
+
+        {isAuthenticated && isAdmin && (
+          <NavLink
+            to="/admin"
+            className={({ isActive }) =>
+              `navbar__link${isActive ? ' navbar__link--active' : ''}`
+            }
+            onClick={closeMenu}
+            id="nav-admin-dashboard"
+          >
+            🛡️ Admin
           </NavLink>
         )}
 

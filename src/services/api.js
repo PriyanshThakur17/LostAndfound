@@ -207,4 +207,76 @@ export const markAllNotificationsRead = async () => {
   return response.data;
 };
 
+// =============================================================================
+// Gemini AI & Admin Dashboard API (Asnsh — Member 3)
+// =============================================================================
+
+export const classifyItemImageApi = async (file) => {
+  if (!file) throw new Error('Image file is required.');
+  const formData = new FormData();
+  formData.append('image', file);
+  const response = await api.post('/ai/classify', formData, {
+    headers: { 'Content-Type': undefined },
+    timeout: 25000,
+  });
+  return response.data?.data || null;
+};
+
+export const runAiMatchApi = async (itemId) => {
+  const response = await api.post(`/ai/match/${itemId}`);
+  return response.data?.data || null;
+};
+
+export const getItemMatchesApi = async (itemId) => {
+  const response = await api.get(`/ai/matches/${itemId}`);
+  return response.data?.data || [];
+};
+
+export const getAdminStats = async () => {
+  const response = await api.get('/admin/stats');
+  return response.data?.data || null;
+};
+
+export const getAdminItems = async (params = {}) => {
+  const response = await api.get('/admin/items', { params });
+  return {
+    items: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
+export const getAdminClaims = async (params = {}) => {
+  const response = await api.get('/admin/claims', { params });
+  return {
+    claims: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
+export const getAdminUsers = async (params = {}) => {
+  const response = await api.get('/admin/users', { params });
+  return {
+    users: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
+export const updateAdminUserRole = async (userId, role) => {
+  const response = await api.patch(`/admin/users/${userId}/role`, { role });
+  return response.data;
+};
+
+export const getAdminMatches = async (params = {}) => {
+  const response = await api.get('/admin/matches', { params });
+  return {
+    matches: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
+export const updateAdminMatchStatus = async (matchId, matchStatus) => {
+  const response = await api.patch(`/admin/matches/${matchId}`, { matchStatus });
+  return response.data;
+};
+
 export default api;

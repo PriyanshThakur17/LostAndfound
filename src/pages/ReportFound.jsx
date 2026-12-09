@@ -5,6 +5,7 @@ import { validateFoundForm, validateImageFile } from '../utils/validation';
 import { formatBytes } from '../utils/helpers';
 import { createItem } from '../services/api';
 import { useAuth } from '../context/useAuth';
+import AiImageSuggestion from '../components/AiImageSuggestion';
 import './ReportFound.css';
 
 /**
@@ -62,6 +63,15 @@ function ReportFound() {
       fileName: file.name,
       fileSize: formatBytes(file.size),
     });
+  };
+
+  const handleApplyAiSuggestions = (suggestion) => {
+    setFormData((prev) => ({
+      ...prev,
+      category: suggestion.category || prev.category,
+      description: suggestion.description || prev.description,
+    }));
+    setErrors((prev) => ({ ...prev, category: '', description: '' }));
   };
 
   // Clear selected image
@@ -420,6 +430,12 @@ function ReportFound() {
                   <span>{errors.image}</span>
                 </div>
               )}
+
+              <AiImageSuggestion
+                imageFile={selectedFile}
+                isAuthenticated={isAuthenticated}
+                onApplySuggestions={handleApplyAiSuggestions}
+              />
             </div>
 
             {/* Form Actions */}
