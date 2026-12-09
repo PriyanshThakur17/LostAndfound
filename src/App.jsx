@@ -1,6 +1,7 @@
 import { Routes, Route } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
+import ProtectedRoute from './components/ProtectedRoute';
 import Home from './pages/Home';
 import Items from './pages/Items';
 import ReportLost from './pages/ReportLost';
@@ -9,7 +10,7 @@ import ItemDetails from './pages/ItemDetails';
 import Auth from './pages/Auth';
 
 /**
- * App — Main layout & routing structure matching the team architecture.
+ * App — Main layout & routing structure.
  */
 const App = () => {
   return (
@@ -22,11 +23,28 @@ const App = () => {
           <Route path="/items" element={<Items key="all" initialType="all" />} />
           <Route path="/lost-items" element={<Items key="lost" initialType="lost" />} />
           <Route path="/found-items" element={<Items key="found" initialType="found" />} />
-          <Route path="/report-lost" element={<ReportLost />} />
-          <Route path="/report-found" element={<ReportFound />} />
+          <Route
+            path="/report-lost"
+            element={
+              <ProtectedRoute>
+                <ReportLost />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/report-found"
+            element={
+              <ProtectedRoute>
+                <ReportFound />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/item/:id" element={<ItemDetails />} />
           <Route path="/login" element={<Auth defaultMode="login" />} />
           <Route path="/register" element={<Auth defaultMode="register" />} />
+          <Route path="/forgot-password" element={<Auth defaultMode="forgot-password" />} />
+          <Route path="/reset-password" element={<Auth defaultMode="reset-password" />} />
+          <Route path="/auth/confirm" element={<Auth defaultMode="confirm" />} />
           <Route path="*" element={<Items key="fallback" initialType="all" />} />
         </Routes>
       </div>

@@ -1,0 +1,43 @@
+// =============================================================================
+// Campus Lost & Found Registry — Prisma Schema (PostgreSQL / Supabase)
+// Author: Parth | Roll Number: 2410998556 (Member 1 in Sequential Handover)
+// =============================================================================
+// IMPORTANT FOR TEAMMATES:
+// - Supabase manages `auth.users` in the `auth` schema. DO NOT define or alter
+//   `auth.users` inside Prisma models.
+// - `Profile.id` stores the exact UUID from Supabase `auth.users.id`.
+// - Pukhraj: Extend this schema with `Item`, `Claim`, `Notification`, and
+//   `LostFoundMatch` models referencing `Profile.id` (`@db.Uuid`).
+// - Asnsh: Extend Pukhraj's `Item` / `LostFoundMatch` models with Gemini AI
+//   classification and matching metadata.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  user
+  admin
+}
+
+model Profile {
+  id               String   @id @db.Uuid
+  email            String   @unique
+  name             String
+  role             UserRole @default(user)
+  avatarUrl        String?  @map("avatar_url")
+  emailVerified    Boolean  @default(false) @map("email_verified")
+  welcomeEmailSent Boolean  @default(false) @map("welcome_email_sent")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([role])
+  @@map("profiles")
+}

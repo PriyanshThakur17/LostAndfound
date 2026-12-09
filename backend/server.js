@@ -1,108 +1,146 @@
-// ============================================
-// Campus Lost & Found Registry — Unified Express Server
-// ============================================
-// Database: campus_lost_found (Member 3 verified)
-// Backend foundation: Member 4 + Member 1, 2, 3 integrated
-// ============================================
+// =============================================================================
+// Campus Lost & Found Registry — Express Server Entry Point
+// Author: Parth | Roll Number: 2410998556
+// =============================================================================
+// Database: Supabase PostgreSQL via Prisma (`backend/config/prisma.js`)
+// Auth: Supabase Auth JWT verification (`backend/middleware/authMiddleware.js`)
+//
+// Startup Rule: Express does NOT accept requests until PostgreSQL connectivity
+// is verified. If PostgreSQL is unavailable, startup fails clearly.
+// =============================================================================
 
-import express from 'express';
-import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
-import mongoose from 'mongoose';
-import { connectDB } from './config/db.js';
-import itemRoutes from './routes/itemRoutes.js';
-import authRoutes from './routes/authRoutes.js';
-import claimRoutes from './routes/claimRoutes.js';
-import { errorHandler } from './middleware/errorHandler.js';
-import { UPLOAD_DIR } from './middleware/upload.js';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 
-dotenv.config();
+import { validateEnv, getEnv } from './config/env.js';
+import { connectDB, checkDatabaseHealth } from './config/db.js';
+import authRoutes from './routes/authRoutes.js';
+import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-const PORT = process.env.PORT || 5000;
+/**
+ * Builds and configures the Express application without starting the HTTP listener.
+ */
+export function createApp() {
+  const env = getEnv();
+  const app = express();
 
-// Connect to MongoDB Community Server (database: campus_lost_found)
-connectDB();
+  // Security headers
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
 
-// Global Middlewares
-app.use(
-  cors({
-    origin: process.env.CLIENT_ORIGIN || true,
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+  // Strict origin CORS configuration
+  const allowedOrigins = env.frontendUrl
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-// Simple cookie parsing middleware
-app.use((req, res, next) => {
-  req.cookies = {};
-  const cookieHeader = req.headers.cookie;
-  if (cookieHeader) {
-    cookieHeader.split(';').forEach((cookie) => {
-      const parts = cookie.split('=');
-      const name = parts[0]?.trim();
-      const val = parts.slice(1).join('=').trim();
-      if (name) {
-        try {
-          req.cookies[name] = decodeURIComponent(val);
-        } catch {
-          req.cookies[name] = val;
+  app.use(
+    cors({
+      origin(origin, callback) {
+        // Allow server-to-server / curl / test requests without Origin header
+        if (!origin || allowedOrigins.includes(origin)) {
+          return callback(null, true);
         }
-      }
+        return callback(new Error('Origin not allowed by CORS policy.'));
+      },
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    })
+  );
+
+  // Request rate limiters (disabled during automated Jest tests)
+  if (env.nodeEnv !== 'test') {
+    const apiLimiter = rateLimit({
+      windowMs: 15 * 60 * 1000,
+      max: 200,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { success: false, message: 'Too many requests. Please try again later.' },
     });
+
+    const authLimiter = rateLimit({
+      windowMs: 15 * 60 * 1000,
+      max: 30,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { success: false, message: 'Too many authentication attempts. Please try again later.' },
+    });
+
+    app.use('/api', apiLimiter);
+    app.use('/api/auth', authLimiter);
   }
-  next();
-});
 
-// Serve uploaded images statically
-app.use('/uploads', express.static(UPLOAD_DIR));
+  // Body parsing
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-// Health check endpoint
-app.get('/api/health', (_req, res) => {
-  const dbState = mongoose.connection.readyState;
-  const dbStatus = dbState === 1 ? 'connected' : 'disconnected';
-  res.json({
-    success: dbState === 1,
-    status: 'healthy',
-    server: 'running',
-    database: dbStatus,
-    dbName: 'campus_lost_found',
-    timestamp: new Date().toISOString(),
-    service: 'Campus Lost & Found Registry API',
+  // Health check endpoint — reports live PostgreSQL readiness via Prisma
+  app.get('/api/health', async (_req, res) => {
+    const dbConnected = await checkDatabaseHealth();
+    const status = dbConnected ? 200 : 503;
+
+    return res.status(status).json({
+      success: dbConnected,
+      status: dbConnected ? 'healthy' : 'unhealthy',
+      server: 'running',
+      database: dbConnected ? 'connected' : 'disconnected',
+      orm: 'prisma',
+      provider: 'postgresql',
+      timestamp: new Date().toISOString(),
+      service: 'Campus Lost & Found Registry API',
+    });
   });
-});
 
-// API Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/items', itemRoutes);
-app.use('/api/claims', claimRoutes);
+  // Mounted API routes (Parth foundation & auth)
+  app.use('/api/auth', authRoutes);
 
-// 404 handler for unknown API routes
-app.use('/api/*', (req, res) => {
-  res.status(404).json({
-    success: false,
-    message: `API endpoint '${req.originalUrl}' not found.`,
+  // Handover placeholders for Pukhraj & Asnsh:
+  // app.use('/api/items', itemRoutes);           // Pukhraj (Items + Supabase Storage)
+  // app.use('/api/claims', claimRoutes);         // Pukhraj (Claims + Resend Alerts)
+  // app.use('/api/notifications', notifRoutes);  // Pukhraj (Automated Alerts)
+  // app.use('/api/admin', adminRoutes);          // Asnsh (Admin Dashboard & AI Matching)
+
+  // Unknown API route handler + centralized error handler
+  app.use('/api/*', notFound);
+  app.use(errorHandler);
+
+  return app;
+}
+
+export const app = createApp();
+
+/**
+ * Validates env, connects PostgreSQL via Prisma (fail-fast), and starts listening.
+ */
+export async function startServer() {
+  validateEnv();
+  await connectDB();
+
+  const { port, nodeEnv } = getEnv();
+  return app.listen(port, () => {
+    console.log(`[Server] Running in ${nodeEnv} mode on port ${port}`);
   });
-});
+}
 
-// Centralized error handling
-app.use(errorHandler);
+// Start server only when executed directly (never on import in Jest)
+const isMain =
+  process.argv[1] && path.resolve(__filename) === path.resolve(process.argv[1]);
 
-// Start server only if executed directly as entry script
-const isMain = process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
 if (isMain && process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
-    console.log(`[Server] Campus Lost & Found API running on http://localhost:${PORT}`);
-    console.log(`[Server] Connected database: ${mongoose.connection.name || 'campus_lost_found'}`);
+  startServer().catch((err) => {
+    console.error(`[Startup Failed] ${err.message}`);
+    process.exit(1);
   });
 }
 

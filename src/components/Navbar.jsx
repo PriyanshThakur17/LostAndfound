@@ -1,46 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import api, { getStoredUser, setAuthToken, setStoredUser } from '../api/client';
+import { useAuth } from '../context/useAuth';
 
 /**
- * Navbar — Primary responsive top navigation bar with User Authentication status.
+ * Navbar — Primary responsive top navigation bar wired to Supabase AuthContext.
  */
 const Navbar = () => {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [user, setUser] = useState(() => getStoredUser());
+  const { isAuthenticated, profile, user, signOut } = useAuth();
   const navigate = useNavigate();
 
   const toggleMenu = () => setMenuOpen((prev) => !prev);
   const closeMenu = () => setMenuOpen(false);
 
-  // Synchronize authentication state across components
-  useEffect(() => {
-    const handleAuthChange = () => {
-      setUser(getStoredUser());
-    };
-
-    window.addEventListener('auth-change', handleAuthChange);
-    window.addEventListener('storage', handleAuthChange);
-
-    return () => {
-      window.removeEventListener('auth-change', handleAuthChange);
-      window.removeEventListener('storage', handleAuthChange);
-    };
-  }, []);
-
   const handleLogout = async () => {
     closeMenu();
-    try {
-      await api.post('/auth/logout');
-    } catch {
-      // offline fallback
-    }
-    setAuthToken(null);
-    setStoredUser(null);
-    setUser(null);
-    window.dispatchEvent(new Event('auth-change'));
+    await signOut();
     navigate('/login');
   };
+
+  const displayName = profile?.name || user?.user_metadata?.name || user?.email || 'Account';
 
   return (
     <nav className="navbar">
@@ -118,11 +97,10 @@ const Navbar = () => {
           + Report Found
         </NavLink>
 
-        {/* Authentication Navigation Link / User Info */}
-        {user ? (
+        {isAuthenticated ? (
           <div className="navbar__user-section">
-            <span className="navbar__user-label" title={user.email}>
-              👤 {user.name}
+            <span className="navbar__user-label" title={profile?.email || user?.email}>
+              👤 {displayName}
             </span>
             <button
               type="button"

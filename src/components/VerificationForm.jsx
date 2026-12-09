@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import api, { getAuthToken, setAuthToken, setStoredUser } from '../api/client';
+import { Link } from 'react-router-dom';
+import { createClaim } from '../services/api';
+import { useAuth } from '../context/useAuth';
 
 /**
  * =============================================================================
@@ -32,6 +34,7 @@ function VerificationForm({ item, onSuccess, onCancel }) {
   const [errors, setErrors] = useState({});
   const [apiError, setApiError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isAuthenticated } = useAuth();
 
   const handleChange = (event) => {
     const { name, value } = event.target;
@@ -83,30 +86,16 @@ function VerificationForm({ item, onSuccess, onCancel }) {
       return;
     }
 
-    // Ensure authentication token exists, falling back to demo session if needed
-    let token = getAuthToken();
-    if (!token) {
-      try {
-        const demoRes = await api.auth.getDemoToken();
-        token = demoRes.token;
-      } catch {
-        const mockToken = 'demo-student-token';
-        const mockUser = {
-          id: '64f1a2b3c4d5e6f7a8b9c0d1',
-          name: formData.contactName.trim() || 'Demo Student',
-          email: 'student@chitkara.edu.in',
-          role: 'student',
-        };
-        setAuthToken(mockToken);
-        setStoredUser(mockUser);
-      }
+    if (!isAuthenticated) {
+      setApiError('Please sign in before submitting a verification claim.');
+      return;
     }
 
     setIsSubmitting(true);
 
     try {
       const claimType = item.type === 'found' ? 'ownership_claim' : 'found_report';
-      const itemId = item._id || item.id;
+      const itemId = item.id || item._id;
 
       const payload = {
         itemId,
@@ -123,10 +112,10 @@ function VerificationForm({ item, onSuccess, onCancel }) {
       };
 
       // Real API request to POST /api/claims
-      const response = await api.claims.create(payload);
+      const response = await createClaim(payload);
 
       // On successful submission, notify parent component with claim data
-      onSuccess(response?.claim || { status: 'Pending', ...payload });
+      onSuccess(response?.claim || response?.data || { status: 'Pending', ...payload });
     } catch (err) {
       console.error('API claim submission error:', err);
       setApiError(err.message || 'Failed to submit verification. Please try again.');
@@ -206,7 +195,10 @@ function VerificationForm({ item, onSuccess, onCancel }) {
               <span className="alert-icon">⚠️</span>
               <div className="alert-content">
                 <strong className="alert-title">Submission Error</strong>
-                <p className="alert-text">{apiError}</p>
+                <p className="alert-text">
+                  {apiError}{' '}
+                  {!isAuthenticated && <Link to="/login">Sign in here</Link>}
+                </p>
               </div>
             </div>
           )}
@@ -278,7 +270,10 @@ function VerificationForm({ item, onSuccess, onCancel }) {
               <span className="alert-icon">⚠️</span>
               <div className="alert-content">
                 <strong className="alert-title">Submission Error</strong>
-                <p className="alert-text">{apiError}</p>
+                <p className="alert-text">
+                  {apiError}{' '}
+                  {!isAuthenticated && <Link to="/login">Sign in here</Link>}
+                </p>
               </div>
             </div>
           )}

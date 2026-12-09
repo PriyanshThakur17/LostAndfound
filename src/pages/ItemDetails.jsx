@@ -2,9 +2,9 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
 import VerificationForm from '../components/VerificationForm';
-import { getItemById, updateItem } from '../utils/storage';
 import { CATEGORY_ICONS } from '../data/sampleItems';
-import api, { getAuthToken } from '../api/client';
+import { getItemById, getItemClaims, updateClaimStatus } from '../services/api';
+import { useAuth } from '../context/useAuth';
  
 /**
  * =============================================================================
@@ -26,35 +26,29 @@ const ItemDetails = () => {
   const [itemClaims, setItemClaims] = useState([]);
   const [isReviewing, setIsReviewing] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
+  const { isAuthenticated } = useAuth();
 
-  // Load item from API or fallback Local Storage
+  // Load item from backend API
   useEffect(() => {
     let isMounted = true;
 
     async function loadItemData() {
       setLoading(true);
       try {
-        // Try live server API first
-        const res = await api.items.getById(id);
-        const loadedItem = res?.data || res?.item || (res?.title ? res : null);
+        const loadedItem = await getItemById(id);
         if (isMounted && loadedItem) {
           setItem(loadedItem);
           setNotFound(false);
           setLoading(false);
           return;
         }
-        throw new Error('Item not found in API');
-
-      } catch {
-        // Fallback to Local Storage
-        const localItem = getItemById(id);
         if (isMounted) {
-          if (localItem) {
-            setItem(localItem);
-            setNotFound(false);
-          } else {
-            setNotFound(true);
-          }
+          setNotFound(true);
+          setLoading(false);
+        }
+      } catch {
+        if (isMounted) {
+          setNotFound(true);
           setLoading(false);
         }
       }
@@ -68,19 +62,19 @@ const ItemDetails = () => {
 
   // Fetch claims for this item if user is authenticated
   useEffect(() => {
-    if (!item || !getAuthToken()) return;
+    if (!item || !isAuthenticated) return;
 
-    const itemId = item._id || item.id;
-    api.claims.getItemClaims(itemId)
-      .then((res) => {
-        if (res?.claims) {
-          setItemClaims(res.claims);
+    const itemId = item.id || item._id;
+    getItemClaims(itemId)
+      .then((claimsList) => {
+        if (Array.isArray(claimsList)) {
+          setItemClaims(claimsList);
         }
       })
       .catch(() => {
-        // User may not be authorized to view all claims for this item, which is expected
+        // User may not be authorized to view all claims for this item
       });
-  }, [item]);
+  }, [item, isAuthenticated]);
 
   const formatDate = (dateString) => {
     if (!dateString) return 'Unknown date';
@@ -119,7 +113,7 @@ const ItemDetails = () => {
     setReviewMessage('');
 
     try {
-      const res = await api.claims.updateStatus(claimId, {
+      const res = await updateClaimStatus(claimId, {
         status: newStatus,
         reviewNotes: `Reviewed and ${newStatus.toLowerCase()} via Item Details panel.`,
       });
@@ -130,14 +124,13 @@ const ItemDetails = () => {
         // If approved, update item status to 'Claimed'
         if (newStatus === 'Approved') {
           setItem((prev) => ({ ...prev, status: 'Claimed' }));
-          updateItem(item.id || item._id, { status: 'Claimed' });
         }
 
         // Refresh claims list
-        const itemId = item._id || item.id;
-        const updated = await api.claims.getItemClaims(itemId).catch(() => null);
-        if (updated?.claims) {
-          setItemClaims(updated.claims);
+        const itemId = item.id || item._id;
+        const updatedClaims = await getItemClaims(itemId).catch(() => null);
+        if (Array.isArray(updatedClaims)) {
+          setItemClaims(updatedClaims);
         }
       }
     } catch (err) {
