@@ -72,7 +72,7 @@ BEGIN
   END IF;
 END $$;
 
--- 3. Non-recursive admin check helper for RLS policies
+-- 3. Non-recursive helpers for RLS policies
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -86,6 +86,18 @@ AS $$
     WHERE id = auth.uid()
       AND role = 'admin'::public."UserRole"
   );
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_user_role()
+RETURNS public."UserRole"
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT role
+  FROM public.profiles
+  WHERE id = auth.uid();
 $$;
 
 -- 4. Enable Row Level Security on public.profiles
@@ -132,7 +144,7 @@ CREATE POLICY "profiles_update_own_no_role_change"
   USING (auth.uid() = id)
   WITH CHECK (
     auth.uid() = id
-    AND role = (SELECT p.role FROM public.profiles p WHERE p.id = auth.uid())
+    AND role = public.current_user_role()
   );
 
 -- Only admins can update arbitrary profiles (e.g. role promotion)
