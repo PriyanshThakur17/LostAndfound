@@ -18,7 +18,25 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(5000),
-  FRONTEND_URL: z.string().url().default('http://localhost:5173'),
+  FRONTEND_URL: z
+    .string()
+    .default('http://localhost:5173')
+    .refine(
+      (val) =>
+        val
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .every((origin) => {
+            try {
+              const parsed = new URL(origin);
+              return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            } catch {
+              return false;
+            }
+          }),
+      'FRONTEND_URL must contain valid http(s) URL(s)'
+    ),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().optional(),
   SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL'),

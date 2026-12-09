@@ -15,6 +15,23 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
 import { supabase } from '../lib/supabase';
 
+function parseSupabaseCallbackParams(search, hash) {
+  const searchParams = new URLSearchParams(search || '');
+  const hashString = (hash || '').startsWith('#') ? hash.slice(1) : hash || '';
+  const hashParams = new URLSearchParams(hashString);
+  const get = (key) => searchParams.get(key) || hashParams.get(key) || '';
+  return {
+    error: get('error'),
+    errorCode: get('error_code'),
+    errorDescription: get('error_description'),
+    code: get('code'),
+    tokenHash: get('token_hash'),
+    type: get('type'),
+    accessToken: get('access_token'),
+    refreshToken: get('refresh_token'),
+  };
+}
+
 const Auth = ({ defaultMode = 'login' }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -28,6 +45,7 @@ const Auth = ({ defaultMode = 'login' }) => {
     signIn,
     signOut,
     resendVerificationEmail,
+    verifyEmailOtp,
     forgotPassword,
     updatePassword,
     refreshProfile,
@@ -54,49 +72,94 @@ const Auth = ({ defaultMode = 'login' }) => {
   const [serverError, setServerError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [confirmChecking, setConfirmChecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Handle Supabase email confirmation callback (/auth/confirm)
+  // Handle Supabase email confirmation & password recovery callbacks (/auth/confirm, /reset-password)
   useEffect(() => {
-    if (mode !== 'confirm') return;
+    if (mode !== 'confirm' && mode !== 'reset-password') return;
 
     let active = true;
-    async function confirmEmailSession() {
-      if (!supabase) {
-        setServerError('Supabase configuration is missing.');
+    async function handleCallback() {
+      const cb = parseSupabaseCallbackParams(location.search, location.hash);
+
+      if (cb.error || cb.errorCode) {
+        const isExpired =
+          cb.errorCode === 'otp_expired' || /expired/i.test(cb.errorDescription || '');
+        if (active) {
+          setSuccessMessage('');
+          setServerError(
+            isExpired
+              ? mode === 'reset-password'
+                ? 'This password reset link has expired or was already used. Please request a new reset link.'
+                : 'This email verification link has expired or was already used. Request a new verification email or enter your 6-digit OTP code below.'
+              : cb.errorDescription || 'Verification link is invalid or has expired.'
+          );
+        }
         return;
       }
 
-      try {
-        const params = new URLSearchParams(location.search);
-        const code = params.get('code');
-        const tokenHash = params.get('token_hash');
-        const type = params.get('type');
+      if (!supabase) {
+        if (active && mode === 'confirm') {
+          setServerError('Supabase configuration is missing.');
+        }
+        return;
+      }
 
-        if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
+      const hasCallbackTokens = Boolean(
+        cb.code || (cb.tokenHash && cb.type) || (cb.accessToken && cb.refreshToken)
+      );
+
+      if (mode === 'confirm') setConfirmChecking(true);
+
+      try {
+        if (cb.code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(cb.code);
           if (error) throw error;
-        } else if (tokenHash && type) {
-          const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+        } else if (cb.tokenHash && cb.type) {
+          const { error } = await supabase.auth.verifyOtp({
+            token_hash: cb.tokenHash,
+            type: cb.type,
+          });
+          if (error) throw error;
+        } else if (cb.accessToken && cb.refreshToken) {
+          const { error } = await supabase.auth.setSession({
+            access_token: cb.accessToken,
+            refresh_token: cb.refreshToken,
+          });
           if (error) throw error;
         }
 
-        await refreshProfile();
-        if (active) {
-          setSuccessMessage('Email verified successfully! Your account is now active.');
+        if (mode === 'confirm') {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData?.session?.access_token) {
+            await refreshProfile();
+            if (active) {
+              setSuccessMessage('Email verified successfully! Your account is now active.');
+            }
+          } else if (!hasCallbackTokens && active) {
+            setServerError(
+              'No active verification token was found in this link. Enter your email and 6-digit OTP code below, or resend the verification link.'
+            );
+          }
         }
       } catch (err) {
         if (active) {
-          setServerError(err.message || 'Email confirmation link is invalid or has expired.');
+          setSuccessMessage('');
+          setServerError(err.message || 'Verification link is invalid or has expired.');
         }
+      } finally {
+        if (active && mode === 'confirm') setConfirmChecking(false);
       }
     }
 
-    confirmEmailSession();
+    handleCallback();
     return () => {
       active = false;
     };
-  }, [mode, location.search, refreshProfile]);
+  }, [mode, location.search, location.hash, refreshProfile]);
 
   const handleSwitchMode = (targetPath) => {
     setErrors({});
@@ -209,8 +272,11 @@ const Auth = ({ defaultMode = 'login' }) => {
   };
 
   const handleResendVerification = async () => {
-    const emailToResend = pendingConfirmationEmail || formData.email.trim();
-    if (!emailToResend) return;
+    const emailToResend = pendingConfirmationEmail || otpEmail.trim() || formData.email.trim();
+    if (!emailToResend) {
+      setServerError('Please enter your email address to resend the verification email.');
+      return;
+    }
 
     setIsSubmitting(true);
     setServerError('');
@@ -219,6 +285,34 @@ const Auth = ({ defaultMode = 'login' }) => {
       setSuccessMessage(`Verification email resent to ${emailToResend}.`);
     } catch (err) {
       setServerError(err.message || 'Could not resend verification email.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    const emailToVerify = pendingConfirmationEmail || otpEmail.trim() || formData.email.trim();
+    const token = otpCode.trim();
+
+    if (!emailToVerify) {
+      setServerError('Please enter the email address associated with your account.');
+      return;
+    }
+    if (!/^\d{6}$/.test(token)) {
+      setServerError('Please enter the 6-digit verification code from your email.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setServerError('');
+    try {
+      await verifyEmailOtp({ email: emailToVerify, token, type: 'signup' });
+      setSuccessMessage('Email verified successfully! Your account is now active.');
+      setPendingConfirmationEmail('');
+      setOtpCode('');
+    } catch (err) {
+      setServerError(err.message || 'Invalid or expired 6-digit verification code.');
     } finally {
       setIsSubmitting(false);
     }
@@ -239,6 +333,11 @@ const Auth = ({ defaultMode = 'login' }) => {
             <h1 className="auth-title">Email Verification</h1>
             <p className="auth-subtitle">Confirming your campus account with Supabase Auth.</p>
           </div>
+          {confirmChecking && (
+            <div className="alert alert-info" role="status" style={{ marginBottom: '1rem' }}>
+              <span className="alert-text">Verifying your confirmation link…</span>
+            </div>
+          )}
           {serverError && (
             <div className="alert alert-error" role="alert" style={{ marginBottom: '1rem' }}>
               <span className="alert-icon">⚠️</span>
@@ -251,7 +350,60 @@ const Auth = ({ defaultMode = 'login' }) => {
               <span className="alert-text">{successMessage}</span>
             </div>
           )}
-          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1rem' }}>
+
+          {!isAuthenticated && !successMessage && (
+            <form onSubmit={handleVerifyOtp} className="auth-form" style={{ marginTop: '0.75rem' }}>
+              <div className="form-field">
+                <label htmlFor="confirm-otp-email" className="form-label">
+                  Email Address
+                </label>
+                <input
+                  id="confirm-otp-email"
+                  type="email"
+                  className="form-input"
+                  placeholder="name@campus.edu"
+                  value={otpEmail}
+                  onChange={(e) => setOtpEmail(e.target.value)}
+                  disabled={isSubmitting}
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="confirm-otp-code" className="form-label">
+                  6-Digit Verification Code (if provided in email)
+                </label>
+                <input
+                  id="confirm-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className="form-input"
+                  placeholder="123456"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  disabled={isSubmitting}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <button
+                  type="submit"
+                  className="btn btn--primary"
+                  disabled={isSubmitting || !isConfigured}
+                >
+                  {isSubmitting ? 'Verifying…' : 'Verify 6-Digit Code'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--outline"
+                  onClick={handleResendVerification}
+                  disabled={isSubmitting || !isConfigured}
+                >
+                  📧 Resend Link
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1.25rem' }}>
             <Link to={isAuthenticated ? '/items' : '/login'} className="btn btn--primary">
               {isAuthenticated ? 'Browse Campus Items' : 'Proceed to Sign In'}
             </Link>
@@ -361,7 +513,37 @@ const Auth = ({ defaultMode = 'login' }) => {
         )}
 
         {pendingConfirmationEmail && (
-          <div style={{ marginBottom: '1.25rem', textAlign: 'center' }}>
+          <div
+            style={{
+              marginBottom: '1.25rem',
+              padding: '0.9rem',
+              borderRadius: '8px',
+              border: '1px solid #BFDBFE',
+              background: '#F8FAFC',
+            }}
+          >
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                aria-label="6-digit email verification code"
+                className="form-input"
+                placeholder="Enter 6-digit OTP code (optional)"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                disabled={isSubmitting}
+                style={{ flex: '1 1 180px' }}
+              />
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={handleVerifyOtp}
+                disabled={isSubmitting || !otpCode.trim()}
+              >
+                Verify OTP
+              </button>
+            </div>
             <button
               type="button"
               className="btn btn--outline btn--full"

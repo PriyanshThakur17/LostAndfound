@@ -9,6 +9,8 @@ import {
   updateClaimStatus,
   updateItem,
   deleteItem,
+  getItemMatchesApi,
+  runAiMatchApi,
 } from '../services/api';
 import { useAuth } from '../context/useAuth';
  
@@ -32,6 +34,10 @@ const ItemDetails = () => {
   const [reviewNotesMap, setReviewNotesMap] = useState({});
   const [ownerActionLoading, setOwnerActionLoading] = useState(false);
   const [ownerActionError, setOwnerActionError] = useState('');
+  const [aiMatches, setAiMatches] = useState([]);
+  const [aiMatchesLoading, setAiMatchesLoading] = useState(false);
+  const [aiMatchesError, setAiMatchesError] = useState('');
+  const [runningAiMatch, setRunningAiMatch] = useState(false);
   const { isAuthenticated, profile, isAdmin } = useAuth();
 
   const isOwner = Boolean(profile?.id && item?.createdById === profile.id);
@@ -69,7 +75,7 @@ const ItemDetails = () => {
     };
   }, [id]);
 
-  // Fetch claims for this item only when user is item owner or admin
+  // Fetch claims & AI matches for this item only when user is item owner or admin
   useEffect(() => {
     if (!item || !isAuthenticated || !canManageItem) return;
 
@@ -83,6 +89,29 @@ const ItemDetails = () => {
       .catch(() => {
         // User is not authorized to view all claims for this item
       });
+
+    let active = true;
+    async function loadMatches() {
+      await Promise.resolve();
+      if (!active) return;
+      setAiMatchesLoading(true);
+      setAiMatchesError('');
+      try {
+        const matchList = await getItemMatchesApi(itemId);
+        if (active && Array.isArray(matchList)) {
+          setAiMatches(matchList);
+        }
+      } catch (err) {
+        if (active) setAiMatchesError(err.message || 'Unable to load AI matches.');
+      } finally {
+        if (active) setAiMatchesLoading(false);
+      }
+    }
+    loadMatches();
+
+    return () => {
+      active = false;
+    };
   }, [item, isAuthenticated, canManageItem]);
 
   const formatDate = (dateString) => {
@@ -180,6 +209,24 @@ const ItemDetails = () => {
     } catch (err) {
       setOwnerActionError(err.message || 'Failed to delete item.');
       setOwnerActionLoading(false);
+    }
+  };
+
+  const handleRunAiMatch = async () => {
+    if (!item) return;
+    setRunningAiMatch(true);
+    setAiMatchesError('');
+    try {
+      const itemId = item.id || item._id;
+      await runAiMatchApi(itemId);
+      const updatedMatches = await getItemMatchesApi(itemId);
+      if (Array.isArray(updatedMatches)) {
+        setAiMatches(updatedMatches);
+      }
+    } catch (err) {
+      setAiMatchesError(err.message || 'Failed to run AI matching.');
+    } finally {
+      setRunningAiMatch(false);
     }
   };
 
@@ -488,6 +535,118 @@ const ItemDetails = () => {
               );
             })}
           </div>
+        </section>
+      )}
+
+      {/* AI Match Results Panel (Item Owner / Administrator) */}
+      {canManageItem && (
+        <section
+          className="claims-review-card"
+          style={{
+            marginTop: '2rem',
+            padding: '1.5rem',
+            background: '#FFFFFF',
+            border: '1px solid var(--color-border)',
+            borderRadius: '12px',
+            boxShadow: 'var(--shadow-sm)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+              marginBottom: '1rem',
+            }}
+          >
+            <h2 style={{ fontSize: '1.15rem', color: 'var(--color-primary)', margin: 0 }}>
+              ✨ AI Match Suggestions ({aiMatches.length})
+            </h2>
+            {status === 'Open' && (
+              <button
+                type="button"
+                className="btn btn--outline"
+                onClick={handleRunAiMatch}
+                disabled={runningAiMatch}
+                style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
+              >
+                {runningAiMatch ? 'Scanning Matches…' : '↻ Refresh AI Matches'}
+              </button>
+            )}
+          </div>
+
+          {aiMatchesError && (
+            <p className="field-error" role="alert" style={{ marginBottom: '0.75rem' }}>
+              {aiMatchesError}
+            </p>
+          )}
+
+          {aiMatchesLoading ? (
+            <p style={{ color: 'var(--color-muted)', fontSize: '0.9rem' }}>Loading AI match results…</p>
+          ) : aiMatches.length === 0 ? (
+            <p style={{ color: 'var(--color-muted)', fontSize: '0.9rem', margin: 0 }}>
+              No high-confidence AI matches found yet for this item.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              {aiMatches.map((m) => {
+                const counterItem = type === 'lost' ? m.foundItem : m.lostItem;
+                if (!counterItem) return null;
+                return (
+                  <div
+                    key={m.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '0.75rem',
+                      padding: '0.9rem 1rem',
+                      borderRadius: '8px',
+                      border: '1px solid var(--color-border)',
+                      background: '#F8FAFC',
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <Link
+                          to={`/item/${counterItem.id}`}
+                          style={{ fontWeight: 700, color: 'var(--color-primary)', textDecoration: 'none' }}
+                        >
+                          {counterItem.title}
+                        </Link>
+                        <StatusBadge status={m.matchStatus} size="sm" />
+                        <span
+                          style={{
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            padding: '0.15rem 0.5rem',
+                            borderRadius: '999px',
+                            background: '#DBEAFE',
+                            color: '#1E40AF',
+                          }}
+                        >
+                          {Math.round(m.matchScore)}% match
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '0.82rem', color: 'var(--color-muted)', margin: '0.25rem 0 0' }}>
+                        {counterItem.category} · {counterItem.location} · Status: {counterItem.status}
+                      </p>
+                    </div>
+                    <Link
+                      to={`/item/${counterItem.id}`}
+                      className="btn btn--outline"
+                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
+                    >
+                      Inspect Match →
+                    </Link>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 

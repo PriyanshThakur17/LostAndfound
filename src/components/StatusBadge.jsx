@@ -16,6 +16,10 @@ function StatusBadge({ status, size = 'md' }) {
     Claimed: { modifier: 'claimed', icon: '🟡', label: 'Claimed' },
     Archived: { modifier: 'archived', icon: '⚪', label: 'Archived' },
     Pending: { modifier: 'pending', icon: '⏳', label: 'Pending Review' },
+    Approved: { modifier: 'open', icon: '✅', label: 'Approved' },
+    Rejected: { modifier: 'archived', icon: '✕', label: 'Rejected' },
+    Confirmed: { modifier: 'open', icon: '✅', label: 'Confirmed' },
+    Dismissed: { modifier: 'archived', icon: '⚪', label: 'Dismissed' },
   };
 
   const config = statusConfig[status] || { modifier: 'unknown', icon: '❓', label: status };

@@ -9,7 +9,7 @@
     "server:dev": "node --watch backend/server.js",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "NODE_OPTIONS=--experimental-vm-modules jest",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "prisma:generate": "npx prisma generate --schema=prisma/schema.prisma",
     "migrate:deploy": "npx prisma migrate deploy --schema=prisma/schema.prisma",
     "preview": "vite preview"

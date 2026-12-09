@@ -187,6 +187,39 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const verifyEmailOtp = async ({ email, token, type = 'signup' }) => {
+    if (!supabase) {
+      throw new Error('Supabase frontend environment variables are not configured.');
+    }
+
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: email.toLowerCase().trim(),
+      token: token.trim(),
+      type,
+    });
+
+    if (error) {
+      throw new Error(error.message || 'Invalid or expired verification code.');
+    }
+
+    if (data?.session) {
+      setSession(data.session);
+      await syncUserProfile(data.session);
+    }
+
+    return data;
+  };
+
+  const refreshProfile = useCallback(async () => {
+    if (!supabase) return syncUserProfile(session);
+    const { data } = await supabase.auth.getSession();
+    const activeSession = data?.session || session;
+    if (activeSession) {
+      setSession(activeSession);
+    }
+    return syncUserProfile(activeSession);
+  }, [session, syncUserProfile]);
+
   const signOut = async () => {
     try {
       if (session?.access_token) {
@@ -214,9 +247,10 @@ export function AuthProvider({ children }) {
     signIn,
     signOut,
     resendVerificationEmail,
+    verifyEmailOtp,
     forgotPassword,
     updatePassword,
-    refreshProfile: () => syncUserProfile(session),
+    refreshProfile,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

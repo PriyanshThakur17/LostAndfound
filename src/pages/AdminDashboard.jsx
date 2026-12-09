@@ -572,6 +572,19 @@ function AdminDashboard() {
                         <td>
                           {claim.claimant?.name}
                           <div className="admin-muted">{claim.claimant?.email}</div>
+                          {claim.verificationAnswers && (
+                            <div className="admin-muted">
+                              {[
+                                claim.verificationAnswers.itemColor,
+                                claim.verificationAnswers.uniqueFeature,
+                                claim.verificationAnswers.foundLocation ||
+                                  claim.verificationAnswers.lostLocation,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                                .slice(0, 90)}
+                            </div>
+                          )}
                         </td>
                         <td>{claim.claimType}</td>
                         <td>

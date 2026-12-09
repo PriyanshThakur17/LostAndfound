@@ -213,7 +213,10 @@ export async function classifyItemImage(file, options = {}) {
     throw mapGeminiError(err);
   }
 
-  const rawText = response?.text ?? response?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  const rawText =
+    (typeof response?.text === 'function' ? response.text() : response?.text) ??
+    response?.candidates?.[0]?.content?.parts?.[0]?.text ??
+    '';
   let parsedJson;
   try {
     parsedJson = JSON.parse(extractJsonText(rawText));
@@ -290,7 +293,8 @@ export async function compareItemsWithGemini(lostItem, foundItem, options = {}) 
       timeoutMs
     );
 
-    const rawText = response?.text ?? '';
+    const rawText =
+      (typeof response?.text === 'function' ? response.text() : response?.text) ?? '';
     const parsed = JSON.parse(extractJsonText(rawText));
     const validated = geminiPairComparisonSchema.safeParse(parsed);
     if (!validated.success) return null;
