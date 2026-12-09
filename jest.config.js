@@ -1,0 +1,9 @@
+export default {
+  testEnvironment: 'node',
+  testMatch: [
+    '<rootDir>/backend/tests/auth.test.js',
+    '<rootDir>/backend/tests/member2.test.js',
+  ],
+  transform: {},
+  verbose: true,
+};

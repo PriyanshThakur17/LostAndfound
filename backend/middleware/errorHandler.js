@@ -1,46 +1,79 @@
+// =============================================================================
+// Campus Lost & Found Registry — Centralized Express Error Handling Middleware
+// Author: Parth | Roll Number: 2410998556
+// =============================================================================
+// Formats Zod, Prisma, malformed JSON, and application errors cleanly without
+// leaking secrets, database URLs, or production stack traces.
+// =============================================================================
+
+import { ZodError } from 'zod';
+
 /**
- * Centralized Express Error Handling Middleware.
- * Enforces team JSON API contract:
- * { "success": false, "message": "Readable error message" }
+ * 404 handler for unknown /api/* endpoints.
  */
-export const errorHandler = (err, req, res, _next) => {
-  console.error('[API Error]:', err);
+export const notFound = (req, res) => {
+  res.status(404).json({
+    success: false,
+    message: `API endpoint '${req.method} ${req.originalUrl}' not found.`,
+  });
+};
 
-  let statusCode = err.statusCode || 500;
-  let message = err.message || 'Internal Server Error';
-
-  // Mongoose Validation Error
-  if (err.name === 'ValidationError') {
-    statusCode = 400;
-    const messages = Object.values(err.errors).map((val) => val.message);
-    message = messages.join('. ');
+/**
+ * Global Express error middleware.
+ */
+export const errorHandler = (err, _req, res, _next) => {
+  if (process.env.NODE_ENV !== 'test') {
+    console.error('[API Error]:', err.message || 'Unknown error');
   }
 
-  // Mongoose CastError (Invalid ObjectId)
-  if (err.name === 'CastError' && err.kind === 'ObjectId') {
-    statusCode = 404;
-    message = `Item not found with identifier '${err.value}'`;
+  // Zod validation error
+  if (err instanceof ZodError) {
+    const messages = err.issues.map((issue) => issue.message);
+    return res.status(400).json({
+      success: false,
+      message: messages.join(' '),
+      errors: messages,
+    });
   }
 
-  // Duplicate key error
-  if (err.code === 11000) {
-    statusCode = 409;
-    const field = Object.keys(err.keyValue || {})[0] || 'field';
-    message = `Duplicate value for ${field}. Please use another value.`;
+  // Malformed JSON request body
+  if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Malformed JSON request payload.',
+    });
   }
 
-  // JWT Errors
-  if (err.name === 'JsonWebTokenError') {
-    statusCode = 401;
-    message = 'Invalid authentication token.';
+  // Prisma known request errors
+  if (err.code === 'P2002') {
+    const target = Array.isArray(err.meta?.target) ? err.meta.target.join(', ') : 'field';
+    return res.status(409).json({
+      success: false,
+      message: `A record with that ${target} already exists.`,
+    });
   }
 
-  if (err.name === 'TokenExpiredError') {
-    statusCode = 401;
-    message = 'Authentication token expired.';
+  if (err.code === 'P2025') {
+    return res.status(404).json({
+      success: false,
+      message: 'Requested resource was not found.',
+    });
   }
 
-  res.status(statusCode).json({
+  if (err.code === 'P2003') {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid reference ID provided.',
+    });
+  }
+
+  const statusCode = err.statusCode || err.status || 500;
+  const message =
+    statusCode >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Internal server error.'
+      : err.message || 'Internal server error.';
+
+  return res.status(statusCode).json({
     success: false,
     message,
     ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),

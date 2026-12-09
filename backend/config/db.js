@@ -1,29 +1,50 @@
-import mongoose from 'mongoose';
+// =============================================================================
+// Campus Lost & Found Registry — Fail-Fast PostgreSQL Database Connection
+// Author: Parth | Roll Number: 2410998556
+// =============================================================================
+
+import prisma from './prisma.js';
 
 /**
- * Connect to MongoDB database using Mongoose.
- * Falls back to local MongoDB instance if MONGODB_URI is not provided.
+ * Verifies connectivity to Supabase PostgreSQL via Prisma before Express
+ * accepts HTTP requests. Fails clearly if PostgreSQL is unreachable.
  */
 export const connectDB = async () => {
-  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lostandfound';
+  if (!process.env.DATABASE_URL) {
+    throw new Error(
+      '[DB] DATABASE_URL is not configured. Copy backend/.env.example to backend/.env and set your Supabase Pooler URI.'
+    );
+  }
 
   try {
-    const conn = await mongoose.connect(uri, {
-      serverSelectionTimeoutMS: 5000,
-    });
-    console.log(`[Database] MongoDB connected successfully: ${conn.connection.host}/${conn.connection.name}`);
-    return conn;
+    await prisma.$connect();
+    await prisma.$queryRaw`SELECT 1`;
+    console.log('[DB] PostgreSQL connected via Prisma.');
+    return prisma;
   } catch (error) {
-    console.error(`[Database] MongoDB connection failed: ${error.message}`);
-    console.warn(`[Database] Please verify MongoDB is running or configure MONGODB_URI in backend/.env`);
-    return null;
+    console.error(`[DB] PostgreSQL connection failed: ${error.message}`);
+    throw error;
   }
 };
 
-mongoose.connection.on('disconnected', () => {
-  console.warn('[Database] MongoDB connection lost.');
-});
+/**
+ * Checks whether PostgreSQL is currently reachable.
+ * Used by GET /api/health.
+ */
+export const checkDatabaseHealth = async () => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return true;
+  } catch {
+    return false;
+  }
+};
 
-mongoose.connection.on('error', (err) => {
-  console.error('[Database] MongoDB error event:', err.message);
-});
+/**
+ * Gracefully closes the shared Prisma connection pool.
+ */
+export const disconnectDB = async () => {
+  await prisma.$disconnect();
+};
+
+export default connectDB;

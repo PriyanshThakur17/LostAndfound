@@ -2,34 +2,88 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
 import VerificationForm from '../components/VerificationForm';
-import { getItemById, updateItem } from '../utils/storage';
 import { CATEGORY_ICONS } from '../data/sampleItems';
-
+import {
+  getItemById,
+  getItemClaims,
+  updateClaimStatus,
+  updateItem,
+  deleteItem,
+} from '../services/api';
+import { useAuth } from '../context/useAuth';
+ 
 /**
- * ItemDetails — Member 4 Main Page
- * Route: /item/:id
- *
- * Reads the item ID from URL, loads from campusItems in Local Storage,
- * and renders full item details, status badge, and ownership verification / claim flow.
+ * =============================================================================
+ * ItemDetails — Item Details & Ownership Claim Verification Page
+ * =============================================================================
  */
 const ItemDetails = () => {
   const { id } = useParams();
   const navigate = useNavigate();
 
   const [item, setItem] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [showForm, setShowForm] = useState(false);
-  const [claimed, setClaimed] = useState(false);
+  const [submittedClaim, setSubmittedClaim] = useState(null);
+  const [itemClaims, setItemClaims] = useState([]);
+  const [isReviewing, setIsReviewing] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState('');
+  const [reviewNotesMap, setReviewNotesMap] = useState({});
+  const [ownerActionLoading, setOwnerActionLoading] = useState(false);
+  const [ownerActionError, setOwnerActionError] = useState('');
+  const { isAuthenticated, profile, isAdmin } = useAuth();
 
+  const isOwner = Boolean(profile?.id && item?.createdById === profile.id);
+  const canManageItem = Boolean(isOwner || isAdmin);
+
+  // Load item from backend API
   useEffect(() => {
-    const foundItem = getItemById(id);
-    if (foundItem) {
-      setItem(foundItem);
-      setNotFound(false);
-    } else {
-      setNotFound(true);
+    let isMounted = true;
+
+    async function loadItemData() {
+      setLoading(true);
+      try {
+        const loadedItem = await getItemById(id);
+        if (isMounted && loadedItem) {
+          setItem(loadedItem);
+          setNotFound(false);
+          setLoading(false);
+          return;
+        }
+        if (isMounted) {
+          setNotFound(true);
+          setLoading(false);
+        }
+      } catch {
+        if (isMounted) {
+          setNotFound(true);
+          setLoading(false);
+        }
+      }
     }
+
+    loadItemData();
+    return () => {
+      isMounted = false;
+    };
   }, [id]);
+
+  // Fetch claims for this item only when user is item owner or admin
+  useEffect(() => {
+    if (!item || !isAuthenticated || !canManageItem) return;
+
+    const itemId = item.id || item._id;
+    getItemClaims(itemId)
+      .then((claimsList) => {
+        if (Array.isArray(claimsList)) {
+          setItemClaims(claimsList);
+        }
+      })
+      .catch(() => {
+        // User is not authorized to view all claims for this item
+      });
+  }, [item, isAuthenticated, canManageItem]);
 
   const formatDate = (dateString) => {
     if (!dateString) return 'Unknown date';
@@ -47,11 +101,14 @@ const ItemDetails = () => {
     }, 100);
   };
 
-  const handleVerificationSuccess = (formData) => {
-    updateItem(item.id, { status: 'Claimed' });
-    setItem((prev) => ({ ...prev, status: 'Claimed' }));
+  // Called when VerificationForm submits to POST /api/claims
+  const handleVerificationSuccess = (claim) => {
     setShowForm(false);
-    setClaimed(true);
+    setSubmittedClaim(claim);
+
+    // Prompt rule: "Do not mark an item Claimed merely because a claim was submitted.
+    // A claim should be Pending until reviewed. Change the item status to Claimed only after an authorized approval."
+    // Status remains consistent:
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -59,15 +116,94 @@ const ItemDetails = () => {
     setShowForm(false);
   };
 
+  // Handle authorized approval or rejection of a pending claim
+  const handleReviewClaim = async (claimId, newStatus) => {
+    setIsReviewing(true);
+    setReviewMessage('');
+
+    try {
+      const customNote = (reviewNotesMap[claimId] || '').trim();
+      const res = await updateClaimStatus(claimId, {
+        status: newStatus,
+        reviewNotes:
+          customNote || `Reviewed and ${newStatus.toLowerCase()} via Item Details panel.`,
+      });
+
+      if (res?.success) {
+        setReviewMessage(`Claim has been ${newStatus.toLowerCase()} successfully.`);
+
+        // If approved, update item status to 'Claimed'
+        if (newStatus === 'Approved') {
+          setItem((prev) => ({ ...prev, status: 'Claimed' }));
+        }
+
+        // Refresh claims list
+        const itemId = item.id || item._id;
+        const updatedClaims = await getItemClaims(itemId).catch(() => null);
+        if (Array.isArray(updatedClaims)) {
+          setItemClaims(updatedClaims);
+        }
+      }
+    } catch (err) {
+      console.error('Error reviewing claim:', err);
+      setReviewMessage(`Failed to update claim: ${err.message}`);
+    } finally {
+      setIsReviewing(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!item) return;
+    setOwnerActionLoading(true);
+    setOwnerActionError('');
+    try {
+      const nextStatus = item.status === 'Archived' ? 'Open' : 'Archived';
+      const updated = await updateItem(item.id || item._id, { status: nextStatus });
+      if (updated) setItem(updated);
+    } catch (err) {
+      setOwnerActionError(err.message || 'Failed to update item status.');
+    } finally {
+      setOwnerActionLoading(false);
+    }
+  };
+
+  const handleDeleteItem = async () => {
+    if (!item) return;
+    if (!window.confirm(`Delete "${item.title}" permanently? This cannot be undone.`)) {
+      return;
+    }
+    setOwnerActionLoading(true);
+    setOwnerActionError('');
+    try {
+      await deleteItem(item.id || item._id);
+      navigate('/items');
+    } catch (err) {
+      setOwnerActionError(err.message || 'Failed to delete item.');
+      setOwnerActionLoading(false);
+    }
+  };
+
+  // ---------------- Loading State ----------------
+  if (loading) {
+    return (
+      <main className="page">
+        <div className="loading-card">
+          <div className="loading-spinner" aria-label="Loading item details…"></div>
+          <p>Loading item details…</p>
+        </div>
+      </main>
+    );
+  }
+
   // ---------------- Not Found State ----------------
-  if (notFound) {
+  if (notFound || !item) {
     return (
       <main className="page">
         <div className="not-found-card">
           <div className="not-found-icon">🔍</div>
           <h2 className="not-found-title">Item Not Found</h2>
           <p className="not-found-message">
-            The item you're looking for does not exist or may have been removed from the registry.
+            The item you are looking for does not exist or may have been removed from the registry.
           </p>
           <div className="not-found-actions">
             <Link to="/lost-items" className="btn btn--outline">
@@ -82,56 +218,14 @@ const ItemDetails = () => {
     );
   }
 
-  // ---------------- Loading State ----------------
-  if (!item) {
-    return (
-      <main className="page">
-        <div className="loading-card">
-          <div className="loading-spinner" aria-label="Loading item details…"></div>
-          <p>Loading item details…</p>
-        </div>
-      </main>
-    );
-  }
-
-  // ---------------- Success State (Post-Claim) ----------------
-  if (claimed) {
-    return (
-      <main className="page">
-        <div className="success-card">
-          <div className="success-icon">✅</div>
-          <h2 className="success-title">Verification Submitted!</h2>
-          <p className="success-message">
-            Your ownership / report information has been recorded for{' '}
-            <strong>{item.title}</strong>.
-          </p>
-          <div className="success-status">
-            Item Status: <StatusBadge status="Claimed" size="md" />
-          </div>
-          <p className="success-note">
-            Thank you for helping reconnect this item with its owner. The registry team will follow up if needed.
-          </p>
-          <div className="success-actions">
-            <Link to="/lost-items" className="btn btn--outline">
-              Browse Lost Items
-            </Link>
-            <Link to="/found-items" className="btn btn--primary">
-              Browse Found Items
-            </Link>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  // ---------------- Main Details View ----------------
-  const { type, title, category, description, location, date, image, status, createdBy, createdAt } = item;
+  const { type, title, category, description, location, date, status, createdBy, createdAt } = item;
+  const displayImage = item.imageUrl || item.image || '';
 
   const actionLabel = type === 'lost' ? '📦 I Found This Item' : '🔐 This Is My Item';
   const actionDesc =
     type === 'lost'
-      ? 'Found this item? Help the owner get it back.'
-      : 'Lost this item? Verify your ownership to claim it.';
+      ? 'Found this item? Help the owner get it back by submitting details.'
+      : 'Lost this item? Verify your ownership details to initiate a claim.';
 
   const categoryIcon = CATEGORY_ICONS[category] || '📦';
   const typeBadgeClass = type === 'lost' ? 'type-badge type-badge--lost' : 'type-badge type-badge--found';
@@ -146,12 +240,36 @@ const ItemDetails = () => {
         </button>
       </div>
 
+      {/* Submitted Claim Alert (Pending Review) */}
+      {submittedClaim && (
+        <div className="success-card" style={{ maxWidth: '800px', margin: '0 auto 1.5rem', textAlign: 'left', alignItems: 'flex-start' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
+            <span style={{ fontSize: '1.75rem' }}>⏳</span>
+            <h2 className="success-title" style={{ margin: 0, fontSize: '1.25rem', color: '#1E40AF' }}>
+              Verification Submitted (Pending Review)
+            </h2>
+          </div>
+          <p className="success-message" style={{ margin: '0.25rem 0 0.75rem', textAlign: 'left' }}>
+            Your details for <strong>{title}</strong> have been recorded under Claim ID #{String(submittedClaim._id || submittedClaim.id).slice(-6)}.
+          </p>
+          <div className="success-status" style={{ margin: '0.25rem 0' }}>
+            Claim Status: <StatusBadge status="Pending" size="sm" />
+            <span style={{ marginLeft: '1rem', color: 'var(--color-muted)' }}>
+              Item Status: <StatusBadge status={status} size="sm" />
+            </span>
+          </div>
+          <p className="success-note" style={{ margin: '0.5rem 0 0', maxWidth: 'none', fontSize: '0.85rem' }}>
+            ℹ️ As per registry policy, items remain in their current status until the owner or an administrator reviews and approves the claim.
+          </p>
+        </div>
+      )}
+
       {/* Main Details Card */}
       <div className="item-details-card">
         {/* Left: Image Panel */}
         <div className="item-image-panel">
-          {image ? (
-            <img src={image} alt={`Image of ${title}`} className="item-image" />
+          {displayImage ? (
+            <img src={displayImage} alt={`Photo of ${title}`} className="item-image" />
           ) : (
             <div className="item-image-placeholder" aria-label="No image available">
               <span className="placeholder-icon">{categoryIcon}</span>
@@ -193,7 +311,7 @@ const ItemDetails = () => {
               <div className="meta-row">
                 <span className="meta-icon">👤</span>
                 <span className="meta-label">Reported by:</span>
-                <span className="meta-value">{createdBy}</span>
+                <span className="meta-value">{typeof createdBy === 'object' ? (createdBy.name || createdBy.email || 'Campus Member') : createdBy}</span>
               </div>
             )}
             {createdAt && (
@@ -216,7 +334,7 @@ const ItemDetails = () => {
           </div>
 
           {/* Actions based on Status */}
-          {status === 'Open' && (
+          {status === 'Open' && !isOwner && (
             <div className="item-action">
               <p className="action-description">{actionDesc}</p>
               <button className="action-btn" onClick={handleActionClick} aria-label={actionLabel}>
@@ -225,13 +343,53 @@ const ItemDetails = () => {
             </div>
           )}
 
-          {status === 'Claimed' && !claimed && (
+          {status === 'Open' && isOwner && (
+            <div className="form-info-box" style={{ marginTop: '1rem' }}>
+              <p>
+                ℹ️ You reported this item. Incoming verification claims from other campus members will appear below for your review.
+              </p>
+            </div>
+          )}
+
+          {canManageItem && (
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--color-border)' }}>
+              {ownerActionError && (
+                <p className="field-error" role="alert" style={{ marginBottom: '0.5rem' }}>
+                  {ownerActionError}
+                </p>
+              )}
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                {status !== 'Claimed' && (
+                  <button
+                    type="button"
+                    className="btn btn--outline"
+                    onClick={handleToggleArchive}
+                    disabled={ownerActionLoading}
+                    style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}
+                  >
+                    {status === 'Archived' ? 'Reopen Item' : 'Archive Item'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--outline"
+                  onClick={handleDeleteItem}
+                  disabled={ownerActionLoading}
+                  style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem', color: '#DC2626', borderColor: '#FCA5A5' }}
+                >
+                  🗑️ Delete Item
+                </button>
+              </div>
+            </div>
+          )}
+
+          {status === 'Claimed' && (
             <div className="claimed-notice">
               <span className="claimed-icon">✅</span>
               <div>
-                <p className="claimed-title">This item has been claimed.</p>
+                <p className="claimed-title">This item has been successfully claimed.</p>
                 <p className="claimed-subtitle">
-                  If you believe this is yours, please contact the registry office directly.
+                  The ownership verification was approved by the registry.
                 </p>
               </div>
             </div>
@@ -243,7 +401,7 @@ const ItemDetails = () => {
               <div>
                 <p className="archived-title">This item has been archived.</p>
                 <p className="archived-subtitle">
-                  This listing is no longer active. Please visit the registry office for assistance.
+                  This report is no longer active in the campus registry.
                 </p>
               </div>
             </div>
@@ -251,7 +409,89 @@ const ItemDetails = () => {
         </div>
       </div>
 
-      {/* Verification Form */}
+      {/* Review Claims Panel (Item Owner / Administrator Review Interface) */}
+      {itemClaims.length > 0 && (
+        <section className="claims-review-card" style={{ marginTop: '2rem', padding: '1.5rem', background: '#FFFFFF', border: '1px solid var(--color-border)', borderRadius: '12px', boxShadow: 'var(--shadow-sm)' }}>
+          <h2 style={{ fontSize: '1.15rem', color: 'var(--color-primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <span>📋</span> Submitted Verifications ({itemClaims.length})
+          </h2>
+
+          {reviewMessage && (
+            <div className="alert alert-info" style={{ marginBottom: '1rem' }}>
+              <p className="alert-text">{reviewMessage}</p>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {itemClaims.map((cl) => {
+              const answers = cl.verificationAnswers || {};
+              const clId = cl._id || cl.id;
+              const isPending = cl.status === 'Pending';
+
+              return (
+                <div key={clId} style={{ padding: '1rem', border: '1px solid var(--color-border)', borderRadius: '8px', background: '#F8FAFC' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                    <div>
+                      <strong>{answers.contactName || 'Claimant'}</strong>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--color-muted)', marginLeft: '0.5rem' }}>
+                        ({formatDate(cl.createdAt)})
+                      </span>
+                    </div>
+                    <StatusBadge status={cl.status} size="sm" />
+                  </div>
+
+                  <div style={{ fontSize: '0.85rem', color: 'var(--color-text)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                    {answers.itemColor && <div><strong>Color:</strong> {answers.itemColor}</div>}
+                    {answers.uniqueFeature && <div><strong>Feature:</strong> {answers.uniqueFeature}</div>}
+                    {answers.lostLocation && <div><strong>Lost at:</strong> {answers.lostLocation}</div>}
+                    {answers.foundLocation && <div><strong>Found at:</strong> {answers.foundLocation}</div>}
+                    {answers.foundDate && <div><strong>Found date:</strong> {formatDate(answers.foundDate)}</div>}
+                    {answers.additionalInfo && <div><strong>Notes:</strong> {answers.additionalInfo}</div>}
+                  </div>
+
+                  {isPending && status !== 'Claimed' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="Optional review note for claimant..."
+                        value={reviewNotesMap[clId] || ''}
+                        onChange={(e) =>
+                          setReviewNotesMap((prev) => ({ ...prev, [clId]: e.target.value }))
+                        }
+                        disabled={isReviewing}
+                        style={{ padding: '0.45rem 0.75rem', fontSize: '0.85rem' }}
+                      />
+                      <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="btn btn--outline"
+                          style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
+                          onClick={() => handleReviewClaim(clId, 'Rejected')}
+                          disabled={isReviewing}
+                        >
+                          ✕ Reject
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
+                          onClick={() => handleReviewClaim(clId, 'Approved')}
+                          disabled={isReviewing}
+                        >
+                          ✓ Approve Claim
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Verification Form Section */}
       {showForm && (
         <section id="verification-section" className="verification-section">
           <VerificationForm item={item} onSuccess={handleVerificationSuccess} onCancel={handleCancel} />

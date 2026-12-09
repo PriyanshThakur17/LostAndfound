@@ -1,14 +1,15 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CATEGORIES, LOCATIONS } from '../data/sampleItems';
 import { validateLostForm, validateImageFile } from '../utils/validation';
-import { addItem } from '../utils/storage';
 import { formatBytes } from '../utils/helpers';
-import { createItemApi } from '../utils/api';
+import { createItem } from '../services/api';
+import { useAuth } from '../context/useAuth';
 
 /**
  * ReportLost Component — Member 1 Responsibility
  * Route: /report-lost
- * Allows students to report a lost campus item via the backend API.
+ * Allows students to report a lost campus item.
  */
 function ReportLost() {
   const [formData, setFormData] = useState({
@@ -17,11 +18,10 @@ function ReportLost() {
     description: '',
     location: '',
     date: '',
+    image: '',
   });
 
-  // Real image file instance for Multer multipart upload
   const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState('');
   const [imageMeta, setImageMeta] = useState({
     fileName: '',
     fileSize: '',
@@ -30,7 +30,9 @@ function ReportLost() {
   const [errors, setErrors] = useState({});
   const [successMessage, setSuccessMessage] = useState('');
   const [serverError, setServerError] = useState('');
+  const [isCompressing, setIsCompressing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isAuthenticated } = useAuth();
 
   // Handle standard input/select/textarea changes
   const handleChange = (e) => {
@@ -50,11 +52,11 @@ function ReportLost() {
   };
 
   // Handle image file selection
-  const handleImageChange = (e) => {
+  const handleImageChange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    // Validate file format and size (< 5MB, JPEG/PNG/WebP)
+    // Validate file format and size
     const { isValid, error: imageErr } = validateImageFile(file);
     if (!isValid) {
       setErrors((prev) => ({ ...prev, image: imageErr }));
@@ -62,22 +64,35 @@ function ReportLost() {
       return;
     }
 
-    setErrors((prev) => ({ ...prev, image: '' }));
     setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
-    setImageMeta({
-      fileName: file.name,
-      fileSize: formatBytes(file.size),
-    });
+    setErrors((prev) => ({ ...prev, image: '' }));
+    setIsCompressing(true);
+
+    try {
+      const previewUrl = URL.createObjectURL(file);
+      if (formData.image && formData.image.startsWith('blob:')) {
+        URL.revokeObjectURL(formData.image);
+      }
+      setFormData((prev) => ({ ...prev, image: previewUrl }));
+      setImageMeta({
+        fileName: file.name,
+        fileSize: formatBytes(file.size),
+      });
+    } catch (err) {
+      console.error('Image preview error:', err);
+      setErrors((prev) => ({
+        ...prev,
+        image: 'Failed to process selected image. Please try another file.',
+      }));
+    } finally {
+      setIsCompressing(false);
+    }
   };
 
   // Clear selected image
   const handleClearImage = () => {
+    setFormData((prev) => ({ ...prev, image: '' }));
     setImageFile(null);
-    if (imagePreview) {
-      URL.revokeObjectURL(imagePreview);
-      setImagePreview('');
-    }
     setImageMeta({ fileName: '', fileSize: '' });
     setErrors((prev) => ({ ...prev, image: '' }));
 
@@ -93,14 +108,12 @@ function ReportLost() {
       description: '',
       location: '',
       date: '',
+      image: '',
     });
     setImageFile(null);
-    if (imagePreview) {
-      URL.revokeObjectURL(imagePreview);
-      setImagePreview('');
-    }
     setImageMeta({ fileName: '', fileSize: '' });
     setErrors({});
+    setSuccessMessage('');
     setServerError('');
 
     const fileInput = document.getElementById('item-image');
@@ -116,16 +129,22 @@ function ReportLost() {
     }
   };
 
-  // Form submission handler connected to backend API
+  // Form submission handler
   const handleSubmit = async (e) => {
     e.preventDefault();
     setServerError('');
+    setSuccessMessage('');
+
+    if (!isAuthenticated) {
+      setServerError('Please sign in to report a lost item.');
+      window.scrollTo({ top: 100, behavior: 'smooth' });
+      return;
+    }
 
     const { isValid, errors: validationErrors } = validateLostForm(formData);
 
     if (!isValid) {
       setErrors(validationErrors);
-      // Focus first error field for accessibility
       const firstErrorKey = Object.keys(validationErrors)[0];
       const element = document.getElementById(`item-${firstErrorKey}`);
       if (element) element.focus();
@@ -133,52 +152,36 @@ function ReportLost() {
     }
 
     setIsSubmitting(true);
+    setServerError('');
 
     try {
-      // Build multipart/form-data for backend API
-      const payload = new FormData();
-      payload.append('type', 'lost');
-      payload.append('title', formData.title.trim());
-      payload.append('category', formData.category);
-      payload.append('location', formData.location);
-      payload.append('date', formData.date);
-      payload.append('description', formData.description.trim());
-
       if (imageFile) {
+        const payload = new FormData();
+        payload.append('type', 'lost');
+        payload.append('title', formData.title.trim());
+        payload.append('category', formData.category);
+        payload.append('location', formData.location);
+        payload.append('date', formData.date);
+        payload.append('description', formData.description.trim());
         payload.append('image', imageFile);
-      }
-
-      // Send request to POST /api/items
-      const response = await createItemApi(payload);
-
-      // Backwards compatibility sync with Local Storage for un-migrated pages (Items, ItemDetails)
-      if (response && response.data) {
-        const serverItem = response.data;
-        addItem({
-          id: serverItem.id || serverItem._id,
-          _id: serverItem._id,
+        await createItem(payload);
+      } else {
+        await createItem({
           type: 'lost',
-          title: serverItem.title,
-          category: serverItem.category,
-          description: serverItem.description,
-          location: serverItem.location,
-          date: serverItem.date,
-          image: serverItem.image || '',
-          status: serverItem.status || 'Open',
-          createdBy: serverItem.createdBy?.name || 'Student',
-          createdAt: serverItem.createdAt || new Date().toISOString(),
+          title: formData.title.trim(),
+          category: formData.category,
+          description: formData.description.trim(),
+          location: formData.location,
+          date: formData.date,
         });
       }
 
-      // Show success screen and reset form
       setSuccessMessage('Lost item reported successfully!');
       handleResetForm();
-
-      // Scroll smoothly to top of container
       window.scrollTo({ top: 100, behavior: 'smooth' });
     } catch (err) {
-      console.error('[ReportLost Error]:', err);
-      setServerError(err.message || 'Failed to submit report. Please check your connection and try again.');
+      console.error('Lost item report error:', err);
+      setServerError(err.message || 'Failed to submit lost report. Please try again.');
       window.scrollTo({ top: 100, behavior: 'smooth' });
     } finally {
       setIsSubmitting(false);
@@ -201,6 +204,14 @@ function ReportLost() {
           </p>
         </header>
 
+        {/* Server Error Alert */}
+        {serverError && (
+          <div className="alert alert-error" role="alert" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#DC2626', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem' }}>
+            <strong>Submission Error: </strong> {serverError}{' '}
+            {!isAuthenticated && <Link to="/login" style={{ textDecoration: 'underline', fontWeight: 600 }}>Sign in</Link>}
+          </div>
+        )}
+
         {/* Success Alert Banner */}
         {successMessage && (
           <div className="alert alert-success" role="alert">
@@ -213,25 +224,6 @@ function ReportLost() {
               type="button"
               className="alert-close"
               onClick={() => setSuccessMessage('')}
-              aria-label="Close notification"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Server Error Alert Banner */}
-        {serverError && (
-          <div className="alert alert-error" role="alert">
-            <span className="alert-icon">⚠️</span>
-            <div className="alert-content">
-              <strong className="alert-title">Submission Error</strong>
-              <p className="alert-text">{serverError}</p>
-            </div>
-            <button
-              type="button"
-              className="alert-close"
-              onClick={() => setServerError('')}
               aria-label="Close notification"
             >
               ✕
@@ -258,7 +250,6 @@ function ReportLost() {
                 className={`form-control ${errors.title ? 'form-control--error' : ''}`}
                 aria-invalid={!!errors.title}
                 aria-describedby={errors.title ? 'item-title-error' : undefined}
-                disabled={isSubmitting}
               />
               {errors.title && (
                 <span className="field-error" id="item-title-error" role="alert">
@@ -283,7 +274,6 @@ function ReportLost() {
                   className={`form-control ${errors.category ? 'form-control--error' : ''}`}
                   aria-invalid={!!errors.category}
                   aria-describedby={errors.category ? 'item-category-error' : undefined}
-                  disabled={isSubmitting}
                 >
                   <option value="">Select Category</option>
                   {CATEGORIES.map((cat) => (
@@ -313,7 +303,6 @@ function ReportLost() {
                   className={`form-control ${errors.location ? 'form-control--error' : ''}`}
                   aria-invalid={!!errors.location}
                   aria-describedby={errors.location ? 'item-location-error' : undefined}
-                  disabled={isSubmitting}
                 >
                   <option value="">Select Campus Location</option>
                   {LOCATIONS.map((loc) => (
@@ -346,7 +335,6 @@ function ReportLost() {
                 className={`form-control ${errors.date ? 'form-control--error' : ''}`}
                 aria-invalid={!!errors.date}
                 aria-describedby={errors.date ? 'item-date-error' : 'item-date-help'}
-                disabled={isSubmitting}
               />
               <span className="form-helper-text" id="item-date-help">
                 Select the date the item was lost. Future dates are not allowed.
@@ -383,7 +371,6 @@ function ReportLost() {
                 className={`form-control form-textarea ${errors.description ? 'form-control--error' : ''}`}
                 aria-invalid={!!errors.description}
                 aria-describedby={errors.description ? 'item-description-error' : undefined}
-                disabled={isSubmitting}
               ></textarea>
               {errors.description && (
                 <span className="field-error" id="item-description-error" role="alert">
@@ -398,7 +385,7 @@ function ReportLost() {
                 Item Image <span className="optional-tag">(Optional)</span>
               </label>
 
-              {!imagePreview ? (
+              {!formData.image ? (
                 <div className="image-upload-wrapper">
                   <input
                     type="file"
@@ -409,17 +396,21 @@ function ReportLost() {
                     className={`form-control form-file-input ${errors.image ? 'form-control--error' : ''}`}
                     aria-invalid={!!errors.image}
                     aria-describedby={errors.image ? 'item-image-error' : 'item-image-help'}
-                    disabled={isSubmitting}
                   />
                   <span className="form-helper-text" id="item-image-help">
-                    Supported formats: JPEG, PNG, WebP (Max 5MB).
+                    Supported formats: JPG, PNG, WEBP (Max 5MB).
                   </span>
+                  {isCompressing && (
+                    <p className="image-compress-spinner">
+                      ⏳ Processing and optimizing image...
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="image-preview-card">
                   <div className="image-preview-thumbnail-wrapper">
                     <img
-                      src={imagePreview}
+                      src={formData.image}
                       alt="Lost item preview"
                       className="image-preview-thumbnail"
                     />
@@ -434,7 +425,6 @@ function ReportLost() {
                     className="btn-remove-image"
                     title="Remove selected image"
                     aria-label="Remove selected image"
-                    disabled={isSubmitting}
                   >
                     🗑️ Remove
                   </button>
@@ -453,15 +443,15 @@ function ReportLost() {
               <button
                 type="submit"
                 className="btn btn-primary btn-submit"
-                disabled={isSubmitting}
+                disabled={isCompressing || isSubmitting}
               >
-                {isSubmitting ? 'Submitting Report...' : 'Submit Lost Report'}
+                {isSubmitting ? 'Submitting Report...' : isCompressing ? 'Processing Image...' : 'Submit Lost Report'}
               </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-reset"
                 onClick={handleResetForm}
-                disabled={isSubmitting}
+                disabled={isCompressing || isSubmitting}
               >
                 Reset Form
               </button>
