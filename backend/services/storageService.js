@@ -167,3 +167,55 @@ export async function attachSignedImageUrls(items, expiresIn = SIGNED_URL_TTL_SE
     };
   });
 }
+
+/**
+ * Deletes multiple storage objects cleanly in batches (used by Admin user deletion jobs).
+ * Returns { deletedPaths, errors }.
+ */
+export async function deleteMultipleStorageObjects(objectPaths = []) {
+  const uniquePaths = [...new Set((objectPaths || []).filter(Boolean))];
+  if (uniquePaths.length === 0) return { deletedPaths: [], errors: [] };
+
+  const deletedPaths = [];
+  const errors = [];
+  try {
+    const bucket = getSupabaseAdmin().storage.from(STORAGE_BUCKET);
+    if (typeof bucket.remove !== 'function') {
+      return { deletedPaths: [], errors: [] };
+    }
+    const { error } = await bucket.remove(uniquePaths);
+    if (error) {
+      errors.push(error.message || 'Storage batch delete failed');
+    } else {
+      deletedPaths.push(...uniquePaths);
+    }
+  } catch (err) {
+    errors.push(err?.message || 'Storage batch delete failed');
+  }
+  return { deletedPaths, errors };
+}
+
+/**
+ * Downloads an item image buffer from private storage for backend AI inspection.
+ * Returns null safely if unavailable or outside live Supabase storage.
+ */
+export async function downloadItemImageBuffer(imagePath) {
+  if (!imagePath) return null;
+  try {
+    const bucket = getSupabaseAdmin().storage.from(STORAGE_BUCKET);
+    if (typeof bucket.download !== 'function') return null;
+    const { data, error } = await bucket.download(imagePath);
+    if (error || !data) return null;
+    const arrayBuffer = typeof data.arrayBuffer === 'function' ? await data.arrayBuffer() : null;
+    if (!arrayBuffer) return null;
+    const ext = path.extname(imagePath).toLowerCase();
+    const mimeType =
+      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    return {
+      buffer: Buffer.from(arrayBuffer),
+      mimeType,
+    };
+  } catch {
+    return null;
+  }
+}

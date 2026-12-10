@@ -289,4 +289,113 @@ export const updateAdminMatchStatus = async (matchId, matchStatus) => {
   return response.data;
 };
 
+// =============================================================================
+// Private In-App Chat API (Matched Students Only)
+// =============================================================================
+
+export const listMyChatsApi = async () => {
+  const response = await api.get('/chats');
+  return response.data?.data || { conversations: [], totalUnread: 0 };
+};
+
+export const getChatByIdApi = async (conversationId) => {
+  const response = await api.get(`/chats/${conversationId}`);
+  return response.data?.data || null;
+};
+
+export const sendChatMessageApi = async (conversationId, content) => {
+  const response = await api.post(`/chats/${conversationId}/messages`, { content });
+  return response.data?.data || null;
+};
+
+export const markChatReadApi = async (conversationId) => {
+  const response = await api.patch(`/chats/${conversationId}/read`);
+  return response.data?.data || null;
+};
+
+export const resolveChatApi = async (conversationId, markItemReturned = false) => {
+  const response = await api.patch(`/chats/${conversationId}/resolve`, { markItemReturned });
+  return response.data;
+};
+
+export const toggleBlockChatApi = async (conversationId, blocked) => {
+  const response = await api.patch(`/chats/${conversationId}/block`, { blocked });
+  return response.data;
+};
+
+export const reportChatMessageApi = async (conversationId, payload) => {
+  const response = await api.post(`/chats/${conversationId}/report`, payload);
+  return response.data;
+};
+
+// =============================================================================
+// Admin User, Report, Chat Moderation & Audit Log APIs
+// =============================================================================
+
+export const getAdminItemByIdApi = async (itemId) => {
+  const response = await api.get(`/admin/items/${itemId}`);
+  return response.data?.data || null;
+};
+
+export const updateAdminItemStatusApi = async (itemId, status, reason = '') => {
+  const response = await api.patch(`/admin/items/${itemId}/status`, { status, reason });
+  return response.data;
+};
+
+export const deleteAdminItemApi = async (itemId, reason = '') => {
+  const response = await api.delete(`/admin/items/${itemId}`, { data: { reason } });
+  return response.data;
+};
+
+export const createAdminUserApi = async (payload) => {
+  const response = await api.post('/admin/users', payload);
+  return response.data;
+};
+
+export const updateAdminUserStatusApi = async (userId, isActive) => {
+  const response = await api.patch(`/admin/users/${userId}/status`, { isActive });
+  return response.data;
+};
+
+export const deleteAdminUserApi = async (userId) => {
+  const response = await api.delete(`/admin/users/${userId}`);
+  return response.data;
+};
+
+export const getAdminDeletionJobsApi = async () => {
+  const response = await api.get('/admin/deletion-jobs');
+  return response.data?.data || [];
+};
+
+export const retryAdminDeletionJobApi = async (jobId) => {
+  const response = await api.post(`/admin/deletion-jobs/${jobId}/retry`);
+  return response.data;
+};
+
+export const getAdminReportsApi = async (params = {}) => {
+  const response = await api.get('/admin/reports', { params });
+  return {
+    reports: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
+export const getReportedConversationApi = async (reportId) => {
+  const response = await api.get(`/admin/reports/${reportId}/conversation`);
+  return response.data?.data || null;
+};
+
+export const moderateAdminReportApi = async (reportId, payload) => {
+  const response = await api.patch(`/admin/reports/${reportId}`, payload);
+  return response.data;
+};
+
+export const getAdminAuditLogsApi = async (params = {}) => {
+  const response = await api.get('/admin/audit-logs', { params });
+  return {
+    logs: response.data?.data || [],
+    pagination: response.data?.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 },
+  };
+};
+
 export default api;

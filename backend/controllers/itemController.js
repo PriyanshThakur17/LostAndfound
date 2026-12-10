@@ -12,6 +12,8 @@ import {
 } from '../services/storageService.js';
 import { processItemKeywordMatches } from '../services/notificationService.js';
 import { findAndSaveMatchesForItem } from '../services/aiMatchingService.js';
+import { classifyItemImage } from '../services/geminiService.js';
+import { archiveItemConversationsTx } from '../services/chatService.js';
 import {
   uuidParamSchema,
   createItemSchema,
@@ -70,6 +72,10 @@ export const listItems = async (req, res, next) => {
       where.OR = [
         { title: { contains: searchTerm, mode: 'insensitive' } },
         { description: { contains: searchTerm, mode: 'insensitive' } },
+        { brand: { contains: searchTerm, mode: 'insensitive' } },
+        { model: { contains: searchTerm, mode: 'insensitive' } },
+        { color: { contains: searchTerm, mode: 'insensitive' } },
+        { distinguishingFeatures: { contains: searchTerm, mode: 'insensitive' } },
         { location: { contains: searchTerm, mode: 'insensitive' } },
         { category: { contains: searchTerm, mode: 'insensitive' } },
       ];
@@ -158,12 +164,30 @@ export const createItem = async (req, res, next) => {
       uploadedImagePath = await uploadItemImageToStorage(req.file, req.user.id);
     }
 
+    let aiTags = [];
+    let aiSummary = null;
+    if (req.file && process.env.GEMINI_API_KEY) {
+      try {
+        const aiMeta = await classifyItemImage(req.file);
+        aiTags = Array.isArray(aiMeta?.tags) ? aiMeta.tags : [];
+        aiSummary = aiMeta?.description || null;
+      } catch {
+        // Non-blocking: item creation succeeds with deterministic fallback
+      }
+    }
+
     const createdItem = await prisma.item.create({
       data: {
         type: parsed.type,
         title: parsed.title,
         category: parsed.category,
         description: parsed.description,
+        brand: parsed.brand || null,
+        model: parsed.model || null,
+        color: parsed.color || null,
+        distinguishingFeatures: parsed.distinguishingFeatures || null,
+        aiTags,
+        aiSummary,
         location: parsed.location,
         date: parsed.date,
         imagePath: uploadedImagePath,
@@ -175,7 +199,7 @@ export const createItem = async (req, res, next) => {
       },
     });
 
-    // Generate keyword-based notifications & emails safely (never fail item creation)
+    // Generate keyword-based in-app notifications safely (never fails item creation)
     try {
       await processItemKeywordMatches(createdItem);
     } catch (notifErr) {
@@ -184,9 +208,11 @@ export const createItem = async (req, res, next) => {
       }
     }
 
-    // Run AI-powered matching & persist LostFoundMatch records safely
+    // Run AI-powered matching & persist LostFoundMatch + private chats safely
     try {
-      await findAndSaveMatchesForItem(createdItem);
+      await findAndSaveMatchesForItem(createdItem, {
+        includeImages: Boolean(createdItem.imagePath),
+      });
     } catch (aiMatchErr) {
       if (process.env.NODE_ENV !== 'test') {
         console.warn('[Items] AI match warning:', aiMatchErr.message);
@@ -312,8 +338,19 @@ export const updateItem = async (req, res, next) => {
     if (req.file) {
       newUploadedPath = await uploadItemImageToStorage(req.file, existing.createdById);
       updateData.imagePath = newUploadedPath;
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const aiMeta = await classifyItemImage(req.file);
+          updateData.aiTags = Array.isArray(aiMeta?.tags) ? aiMeta.tags : [];
+          updateData.aiSummary = aiMeta?.description || null;
+        } catch {
+          // Graceful fallback
+        }
+      }
     } else if (removeImage === true || removeImage === 'true') {
       updateData.imagePath = null;
+      updateData.aiTags = [];
+      updateData.aiSummary = null;
     }
 
     const updated = await prisma.item.update({
@@ -330,6 +367,20 @@ export const updateItem = async (req, res, next) => {
       (newUploadedPath || removeImage === true || removeImage === 'true')
     ) {
       await deleteItemImageFromStorage(existing.imagePath);
+    }
+
+    // Re-evaluate matches when relevant report details change
+    if (hasDetailEdits && ['Open', 'Active', 'Matched'].includes(updated.status)) {
+      try {
+        await findAndSaveMatchesForItem(updated, {
+          skipExisting: false,
+          includeImages: Boolean(updated.imagePath),
+        });
+      } catch (aiMatchErr) {
+        if (process.env.NODE_ENV !== 'test') {
+          console.warn('[Items] AI rematch on update warning:', aiMatchErr.message);
+        }
+      }
     }
 
     const signedUrl = await createSignedImageUrl(updated.imagePath);
@@ -377,6 +428,7 @@ export const deleteItem = async (req, res, next) => {
     }
 
     await prisma.$transaction(async (tx) => {
+      await archiveItemConversationsTx(tx, existing, 'Reported item was deleted.');
       await tx.notification.deleteMany({
         where: { OR: [{ itemId: id }, { matchedItemId: id }] },
       });

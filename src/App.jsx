@@ -8,6 +8,7 @@ import ReportLost from './pages/ReportLost';
 import ReportFound from './pages/ReportFound';
 import ItemDetails from './pages/ItemDetails';
 import MyClaims from './pages/MyClaims';
+import Chats from './pages/Chats';
 import AdminDashboard from './pages/AdminDashboard';
 import Auth from './pages/Auth';
 
@@ -46,6 +47,22 @@ const App = () => {
             element={
               <ProtectedRoute>
                 <MyClaims />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/chats"
+            element={
+              <ProtectedRoute>
+                <Chats />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/chat/:id"
+            element={
+              <ProtectedRoute>
+                <Chats />
               </ProtectedRoute>
             }
           />

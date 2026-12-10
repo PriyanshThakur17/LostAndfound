@@ -109,12 +109,21 @@ export const protect = async (req, res, next) => {
       });
     }
 
+    if (profile.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_DEACTIVATED',
+        message: 'Your account has been suspended or deactivated by an administrator.',
+      });
+    }
+
     req.user = {
       id: profile.id,
       email: profile.email,
       name: profile.name,
       role: profile.role,
       emailVerified: profile.emailVerified,
+      isActive: profile.isActive !== false,
     };
     req.profile = profile;
     req.accessToken = token;

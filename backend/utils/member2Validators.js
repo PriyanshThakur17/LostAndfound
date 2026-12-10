@@ -13,6 +13,25 @@ const notFutureDate = (dateVal) => {
   return dateVal.getTime() <= endOfToday.getTime();
 };
 
+export const ITEM_STATUS_VALUES = [
+  'Open',
+  'Active',
+  'Matched',
+  'Claimed',
+  'Returned',
+  'Closed',
+  'Rejected',
+  'Archived',
+];
+
+const optionalShortField = (max = 80) =>
+  z
+    .string()
+    .trim()
+    .max(max, `Field cannot exceed ${max} characters.`)
+    .optional()
+    .transform((v) => (v === '' ? undefined : v));
+
 export const createItemSchema = z.object({
   type: z.enum(['lost', 'found'], {
     error: 'Item type must be either "lost" or "found".',
@@ -32,6 +51,10 @@ export const createItemSchema = z.object({
     .trim()
     .min(10, 'Description must be at least 10 characters.')
     .max(2000, 'Description cannot exceed 2000 characters.'),
+  brand: optionalShortField(80),
+  model: optionalShortField(80),
+  color: optionalShortField(60),
+  distinguishingFeatures: optionalShortField(500),
   location: z
     .string({ error: 'Location is required.' })
     .trim()
@@ -63,6 +86,10 @@ export const updateItemSchema = z
       .min(10, 'Description must be at least 10 characters.')
       .max(2000, 'Description cannot exceed 2000 characters.')
       .optional(),
+    brand: z.string().trim().max(80).nullable().optional(),
+    model: z.string().trim().max(80).nullable().optional(),
+    color: z.string().trim().max(60).nullable().optional(),
+    distinguishingFeatures: z.string().trim().max(500).nullable().optional(),
     location: z
       .string()
       .trim()
@@ -86,7 +113,7 @@ export const listItemsQuerySchema = z.object({
   type: z.enum(['lost', 'found', 'all']).optional(),
   category: z.string().trim().max(60).optional(),
   location: z.string().trim().max(120).optional(),
-  status: z.enum(['Open', 'Claimed', 'Archived', 'all']).optional(),
+  status: z.enum([...ITEM_STATUS_VALUES, 'all']).optional(),
   search: z.string().trim().max(120).optional(),
   q: z.string().trim().max(120).optional(),
   sort: z.enum(['newest', 'oldest', 'az', 'za']).optional().default('newest'),

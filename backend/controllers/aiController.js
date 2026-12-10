@@ -115,12 +115,18 @@ export const getItemMatches = async (req, res, next) => {
     const rawMatches = await prisma.lostFoundMatch.findMany({
       where: item.type === 'lost' ? { lostItemId: item.id } : { foundItemId: item.id },
       include: {
+        conversation: {
+          select: { id: true, status: true },
+        },
         lostItem: {
           select: {
             id: true,
             type: true,
             title: true,
             category: true,
+            brand: true,
+            model: true,
+            color: true,
             location: true,
             status: true,
             date: true,
@@ -133,6 +139,9 @@ export const getItemMatches = async (req, res, next) => {
             type: true,
             title: true,
             category: true,
+            brand: true,
+            model: true,
+            color: true,
             location: true,
             status: true,
             date: true,

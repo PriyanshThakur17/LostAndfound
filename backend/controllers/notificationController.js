@@ -31,6 +31,7 @@ export const getMyNotifications = async (req, res, next) => {
           item: { select: { id: true, title: true, type: true, status: true } },
           matchedItem: { select: { id: true, title: true, type: true, location: true } },
           claim: { select: { id: true, status: true } },
+          conversation: { select: { id: true, status: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: limit,

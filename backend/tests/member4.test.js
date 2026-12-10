@@ -52,6 +52,8 @@ const mockItems = new Map();
 const mockClaims = new Map();
 const mockMatches = new Map();
 const mockNotifications = new Map();
+const mockConversations = new Map();
+const mockAuditLogs = [];
 
 const mockGenerateContent = jest.fn();
 const mockSendEmail = jest.fn(async () => ({ sent: true, id: 'mock-email-1' }));
@@ -120,7 +122,10 @@ const mockPrisma = {
     findMany: jest.fn(async ({ where } = {}) => {
       return [...mockItems.values()].filter((it) => {
         if (where?.type && it.type !== where.type) return false;
-        if (where?.status && it.status !== where.status) return false;
+        if (where?.status) {
+          if (typeof where.status === 'string' && it.status !== where.status) return false;
+          if (where.status?.in && !where.status.in.includes(it.status)) return false;
+        }
         if (where?.id?.not && it.id === where.id.not) return false;
         if (where?.createdById?.not && it.createdById === where.createdById.not) return false;
         return true;
@@ -214,6 +219,39 @@ const mockPrisma = {
         }
       }
       return { count };
+    }),
+  },
+  conversation: {
+    findUnique: jest.fn(async ({ where }) => {
+      if (where.id) return mockConversations.get(where.id) || null;
+      if (where.matchId) {
+        return [...mockConversations.values()].find((c) => c.matchId === where.matchId) || null;
+      }
+      return null;
+    }),
+    create: jest.fn(async ({ data }) => {
+      const id = `conv-${mockConversations.size + 1}`;
+      const participants = (data.participants?.create || []).map((p, idx) => ({
+        id: `part-${idx + 1}`,
+        conversationId: id,
+        ...p,
+      }));
+      const conv = { id, ...data, participants };
+      mockConversations.set(id, conv);
+      return conv;
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const existing = mockConversations.get(where.id);
+      const updated = { ...existing, ...data };
+      mockConversations.set(where.id, updated);
+      return updated;
+    }),
+  },
+  adminAuditLog: {
+    create: jest.fn(async ({ data }) => {
+      const entry = { id: `audit-${mockAuditLogs.length + 1}`, ...data };
+      mockAuditLogs.push(entry);
+      return entry;
     }),
   },
 };
@@ -329,6 +367,8 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
     mockClaims.clear();
     mockMatches.clear();
     mockNotifications.clear();
+    mockConversations.clear();
+    mockAuditLogs.length = 0;
     mockDynamicSessions.clear();
     mockOtpStore.clear();
     mockResetCalls.length = 0;
@@ -549,19 +589,22 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
     expect(getRes.body.data[0].foundItem.imageUrl).toContain('https://signed.test/');
   });
 
-  // 5. Notification deduplication between Member 2 keyword match & Member 3 AI match
-  it('6. Keyword match + AI match share dedupeKey and do not send duplicate notifications or emails', async () => {
+  // 5. Notification deduplication & email policy verification
+  it('6. Keyword match + AI match share dedupeKey, create 1 conversation, and send NO emails', async () => {
     mockNotifications.clear();
+    mockConversations.clear();
+    mockSendEmail.mockClear();
     const lostItem = mockItems.get(LOST_ITEM_ID);
 
     await processItemKeywordMatches(lostItem);
     expect(mockNotifications.size).toBe(2);
-    expect(mockSendEmail).toHaveBeenCalledTimes(2);
+    expect(mockSendEmail).not.toHaveBeenCalled();
 
     await findAndSaveMatchesForItem(lostItem, { useGemini: false });
-    // No duplicate notifications created beyond the 2 already stored
+    // No duplicate notifications created beyond the 2 already stored; 1 private conversation created
     expect(mockNotifications.size).toBe(2);
-    expect(mockSendEmail).toHaveBeenCalledTimes(2);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(mockConversations.size).toBe(1);
   });
 
   // 6. Notification privacy isolation & mark-all-read

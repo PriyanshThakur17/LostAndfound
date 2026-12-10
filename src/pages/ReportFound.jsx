@@ -17,6 +17,10 @@ function ReportFound() {
   const [formData, setFormData] = useState({
     title: '',
     category: '',
+    brand: '',
+    model: '',
+    color: '',
+    distinguishingFeatures: '',
     description: '',
     location: '',
     date: '',
@@ -70,6 +74,11 @@ function ReportFound() {
       ...prev,
       category: suggestion.category || prev.category,
       description: suggestion.description || prev.description,
+      brand: suggestion.brand || prev.brand,
+      model: suggestion.model || prev.model,
+      color: suggestion.color || prev.color,
+      distinguishingFeatures:
+        suggestion.distinguishingFeatures || prev.distinguishingFeatures,
     }));
     setErrors((prev) => ({ ...prev, category: '', description: '' }));
   };
@@ -93,6 +102,10 @@ function ReportFound() {
     setFormData({
       title: '',
       category: '',
+      brand: '',
+      model: '',
+      color: '',
+      distinguishingFeatures: '',
       description: '',
       location: '',
       date: '',
@@ -132,6 +145,12 @@ function ReportFound() {
       payload.append('title', formData.title.trim());
       payload.append('type', 'found');
       payload.append('category', formData.category);
+      if (formData.brand.trim()) payload.append('brand', formData.brand.trim());
+      if (formData.model.trim()) payload.append('model', formData.model.trim());
+      if (formData.color.trim()) payload.append('color', formData.color.trim());
+      if (formData.distinguishingFeatures.trim()) {
+        payload.append('distinguishingFeatures', formData.distinguishingFeatures.trim());
+      }
       payload.append('description', formData.description.trim());
       payload.append('location', formData.location);
       payload.append('date', formData.date);
@@ -320,6 +339,75 @@ function ReportFound() {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Optional Identifying Details (improves AI Matching) */}
+            <div className="form-row">
+              <div className="form-group">
+                <label htmlFor="found-brand" className="form-label">
+                  Brand <span className="optional-text">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="found-brand"
+                  name="brand"
+                  className="form-control"
+                  placeholder="e.g. Apple, Dell, Nike"
+                  value={formData.brand}
+                  onChange={handleChange}
+                  disabled={isSubmitting}
+                  maxLength={80}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="found-model" className="form-label">
+                  Model <span className="optional-text">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="found-model"
+                  name="model"
+                  className="form-control"
+                  placeholder="e.g. AirPods Pro, XPS 13"
+                  value={formData.model}
+                  onChange={handleChange}
+                  disabled={isSubmitting}
+                  maxLength={80}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="found-color" className="form-label">
+                  Color <span className="optional-text">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="found-color"
+                  name="color"
+                  className="form-control"
+                  placeholder="e.g. Silver, Black"
+                  value={formData.color}
+                  onChange={handleChange}
+                  disabled={isSubmitting}
+                  maxLength={60}
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="found-distinguishing" className="form-label">
+                Distinguishing Features <span className="optional-text">(Optional)</span>
+              </label>
+              <input
+                type="text"
+                id="found-distinguishing"
+                name="distinguishingFeatures"
+                className="form-control"
+                placeholder="e.g. Campus sticker, cracked corner, initials engraved"
+                value={formData.distinguishingFeatures}
+                onChange={handleChange}
+                disabled={isSubmitting}
+                maxLength={500}
+              />
             </div>
 
             {/* Date Found */}

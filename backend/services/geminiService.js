@@ -178,6 +178,10 @@ export async function classifyItemImage(file, options = {}) {
     '{',
     '  "category": "<one of the allowed categories>",',
     '  "description": "<concise 1-sentence description of the item, color, brand/type if visible>",',
+    '  "brand": "<visible brand name or null>",',
+    '  "model": "<visible model name/number or null>",',
+    '  "color": "<primary color(s) or null>",',
+    '  "distinguishingFeatures": "<notable marks, stickers, wear, accessories or null>",',
     '  "tags": ["<3 to 6 short lowercase visual keywords>"],',
     '  "confidence": <number between 0 and 1>',
     '}',
@@ -245,9 +249,19 @@ export async function classifyItemImage(file, options = {}) {
     ),
   ].slice(0, 8);
 
+  const cleanOpt = (val) => (typeof val === 'string' && val.trim() ? val.trim() : null);
+  const itemBrand = cleanOpt(validated.data.brand);
+  const itemModel = cleanOpt(validated.data.model);
+  const itemColor = cleanOpt(validated.data.color);
+  const distinguishingFeatures = cleanOpt(validated.data.distinguishingFeatures);
+
   return {
     category: normalizeCategory(validated.data.category),
     description: validated.data.description,
+    ...(itemBrand ? { brand: itemBrand } : {}),
+    ...(itemModel ? { model: itemModel } : {}),
+    ...(itemColor ? { color: itemColor } : {}),
+    ...(distinguishingFeatures ? { distinguishingFeatures } : {}),
     tags: normalizedTags,
     confidence: Number(validated.data.confidence.toFixed(2)),
   };
@@ -255,13 +269,14 @@ export async function classifyItemImage(file, options = {}) {
 
 /**
  * Optional semantic comparison between a lost item and found item using Gemini.
+ * Accepts text fields, distinguishing metadata, and optional image buffers.
  * Returns null if Gemini is not configured or fails, so deterministic matching
  * continues seamlessly.
  *
  * @param {Object} lostItem
  * @param {Object} foundItem
  * @param {Object} [options]
- * @returns {Promise<{ matchScore: number, reasons: string[] } | null>}
+ * @returns {Promise<{ matchScore: number, reasons: string[], imageSimilarityScore?: number } | null>}
  */
 export async function compareItemsWithGemini(lostItem, foundItem, options = {}) {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -274,17 +289,44 @@ export async function compareItemsWithGemini(lostItem, foundItem, options = {}) 
     const model = (process.env.GEMINI_MODEL || '').trim() || DEFAULT_MODEL;
     const timeoutMs = Number(options.timeoutMs || process.env.GEMINI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
+    const fmtDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : 'unknown');
+    const fmtTags = (tags) => (Array.isArray(tags) && tags.length > 0 ? tags.join(', ') : 'none');
+
     const prompt = [
       'Compare a lost item and a found item from a campus lost & found registry.',
-      'Return ONLY valid JSON: { "matchScore": <0-100 integer>, "reasons": ["<short reason>"] }.',
-      `Lost Item: title="${lostItem.title}", category="${lostItem.category}", description="${lostItem.description}", location="${lostItem.location}"`,
-      `Found Item: title="${foundItem.title}", category="${foundItem.category}", description="${foundItem.description}", location="${foundItem.location}"`,
+      'Return ONLY valid JSON: { "matchScore": <0-100 integer>, "reasons": ["<short reason>"], "imageSimilarityScore": <0-100 integer optional> }.',
+      'Score represents similarity (never claim certainty that items are physically identical).',
+      `Lost Item: title="${lostItem.title}", category="${lostItem.category}", brand="${lostItem.brand || ''}", model="${lostItem.model || ''}", color="${lostItem.color || ''}", distinguishing="${lostItem.distinguishingFeatures || ''}", description="${lostItem.description}", aiTags="${fmtTags(lostItem.aiTags)}", aiSummary="${lostItem.aiSummary || ''}", location="${lostItem.location}", date="${fmtDate(lostItem.date)}"`,
+      `Found Item: title="${foundItem.title}", category="${foundItem.category}", brand="${foundItem.brand || ''}", model="${foundItem.model || ''}", color="${foundItem.color || ''}", distinguishing="${foundItem.distinguishingFeatures || ''}", description="${foundItem.description}", aiTags="${fmtTags(foundItem.aiTags)}", aiSummary="${foundItem.aiSummary || ''}", location="${foundItem.location}", date="${fmtDate(foundItem.date)}"`,
     ].join('\n');
+
+    const parts = [{ text: prompt }];
+    if (options.lostImageBuffer?.buffer && options.lostImageBuffer?.mimeType) {
+      parts.push({ text: 'Lost Item Image:' });
+      parts.push({
+        inlineData: {
+          mimeType: options.lostImageBuffer.mimeType,
+          data: options.lostImageBuffer.buffer.toString('base64'),
+        },
+      });
+    }
+    if (options.foundImageBuffer?.buffer && options.foundImageBuffer?.mimeType) {
+      parts.push({ text: 'Found Item Image:' });
+      parts.push({
+        inlineData: {
+          mimeType: options.foundImageBuffer.mimeType,
+          data: options.foundImageBuffer.buffer.toString('base64'),
+        },
+      });
+    }
+
+    const contents =
+      parts.length > 1 ? [{ role: 'user', parts }] : prompt;
 
     const response = await withTimeout(
       client.models.generateContent({
         model,
-        contents: prompt,
+        contents,
         config: {
           responseMimeType: 'application/json',
           temperature: 0.1,
@@ -294,7 +336,9 @@ export async function compareItemsWithGemini(lostItem, foundItem, options = {}) 
     );
 
     const rawText =
-      (typeof response?.text === 'function' ? response.text() : response?.text) ?? '';
+      (typeof response?.text === 'function' ? response.text() : response?.text) ??
+      response?.candidates?.[0]?.content?.parts?.[0]?.text ??
+      '';
     const parsed = JSON.parse(extractJsonText(rawText));
     const validated = geminiPairComparisonSchema.safeParse(parsed);
     if (!validated.success) return null;
@@ -302,6 +346,9 @@ export async function compareItemsWithGemini(lostItem, foundItem, options = {}) 
     return {
       matchScore: Math.round(validated.data.matchScore),
       reasons: validated.data.reasons,
+      ...(validated.data.imageSimilarityScore !== undefined
+        ? { imageSimilarityScore: Math.round(validated.data.imageSimilarityScore) }
+        : {}),
     };
   } catch {
     return null;

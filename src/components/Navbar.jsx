@@ -115,6 +115,10 @@ const Navbar = () => {
 
     setNotifOpen(false);
     closeMenu();
+    if (notif.conversationId) {
+      navigate(`/chat/${notif.conversationId}`);
+      return;
+    }
     const targetItemId = notif.matchedItemId || notif.itemId;
     if (targetItemId) {
       navigate(`/item/${targetItemId}`);
@@ -217,16 +221,28 @@ const Navbar = () => {
         </NavLink>
 
         {isAuthenticated && (
-          <NavLink
-            to="/my-claims"
-            className={({ isActive }) =>
-              `navbar__link${isActive ? ' navbar__link--active' : ''}`
-            }
-            onClick={closeMenu}
-            id="nav-my-claims"
-          >
-            📋 My Claims
-          </NavLink>
+          <>
+            <NavLink
+              to="/chats"
+              className={({ isActive }) =>
+                `navbar__link${isActive ? ' navbar__link--active' : ''}`
+              }
+              onClick={closeMenu}
+              id="nav-chats"
+            >
+              💬 Chats
+            </NavLink>
+            <NavLink
+              to="/my-claims"
+              className={({ isActive }) =>
+                `navbar__link${isActive ? ' navbar__link--active' : ''}`
+              }
+              onClick={closeMenu}
+              id="nav-my-claims"
+            >
+              📋 My Claims
+            </NavLink>
+          </>
         )}
 
         {isAuthenticated && isAdmin && (

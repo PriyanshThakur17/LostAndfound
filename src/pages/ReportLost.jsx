@@ -16,6 +16,10 @@ function ReportLost() {
   const [formData, setFormData] = useState({
     title: '',
     category: '',
+    brand: '',
+    model: '',
+    color: '',
+    distinguishingFeatures: '',
     description: '',
     location: '',
     date: '',
@@ -95,6 +99,11 @@ function ReportLost() {
       ...prev,
       category: suggestion.category || prev.category,
       description: suggestion.description || prev.description,
+      brand: suggestion.brand || prev.brand,
+      model: suggestion.model || prev.model,
+      color: suggestion.color || prev.color,
+      distinguishingFeatures:
+        suggestion.distinguishingFeatures || prev.distinguishingFeatures,
     }));
     setErrors((prev) => ({ ...prev, category: '', description: '' }));
   };
@@ -115,6 +124,10 @@ function ReportLost() {
     setFormData({
       title: '',
       category: '',
+      brand: '',
+      model: '',
+      color: '',
+      distinguishingFeatures: '',
       description: '',
       location: '',
       date: '',
@@ -170,6 +183,12 @@ function ReportLost() {
         payload.append('type', 'lost');
         payload.append('title', formData.title.trim());
         payload.append('category', formData.category);
+        if (formData.brand.trim()) payload.append('brand', formData.brand.trim());
+        if (formData.model.trim()) payload.append('model', formData.model.trim());
+        if (formData.color.trim()) payload.append('color', formData.color.trim());
+        if (formData.distinguishingFeatures.trim()) {
+          payload.append('distinguishingFeatures', formData.distinguishingFeatures.trim());
+        }
         payload.append('location', formData.location);
         payload.append('date', formData.date);
         payload.append('description', formData.description.trim());
@@ -180,6 +199,10 @@ function ReportLost() {
           type: 'lost',
           title: formData.title.trim(),
           category: formData.category,
+          brand: formData.brand.trim() || undefined,
+          model: formData.model.trim() || undefined,
+          color: formData.color.trim() || undefined,
+          distinguishingFeatures: formData.distinguishingFeatures.trim() || undefined,
           description: formData.description.trim(),
           location: formData.location,
           date: formData.date,
@@ -327,6 +350,71 @@ function ReportLost() {
                   </span>
                 )}
               </div>
+            </div>
+
+            {/* Optional Identifying Details (improves AI Matching accuracy) */}
+            <div className="form-row">
+              <div className="form-group">
+                <label htmlFor="item-brand" className="form-label">
+                  Brand <span className="optional-tag">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="item-brand"
+                  name="brand"
+                  value={formData.brand}
+                  onChange={handleChange}
+                  placeholder="e.g. Apple, Dell, Nike, Casio"
+                  className="form-control"
+                  maxLength={80}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="item-model" className="form-label">
+                  Model <span className="optional-tag">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="item-model"
+                  name="model"
+                  value={formData.model}
+                  onChange={handleChange}
+                  placeholder="e.g. AirPods Pro 2, XPS 13"
+                  className="form-control"
+                  maxLength={80}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="item-color" className="form-label">
+                  Color <span className="optional-tag">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  id="item-color"
+                  name="color"
+                  value={formData.color}
+                  onChange={handleChange}
+                  placeholder="e.g. Matte Black, Navy Blue"
+                  className="form-control"
+                  maxLength={60}
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="item-distinguishing" className="form-label">
+                Distinguishing Features <span className="optional-tag">(Optional)</span>
+              </label>
+              <input
+                type="text"
+                id="item-distinguishing"
+                name="distinguishingFeatures"
+                value={formData.distinguishingFeatures}
+                onChange={handleChange}
+                placeholder="e.g. Scratch on top corner, campus sticker on case, keytag"
+                className="form-control"
+                maxLength={500}
+              />
             </div>
 
             {/* Date Lost */}

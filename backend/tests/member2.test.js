@@ -173,6 +173,23 @@ async function cleanupIsolatedTestData() {
   await prisma.notification.deleteMany({
     where: { userId: { in: userIds } },
   });
+  await prisma.messageReport.deleteMany({
+    where: {
+      OR: [
+        { reporterId: { in: userIds } },
+        { conversation: { participants: { some: { userId: { in: userIds } } } } },
+      ],
+    },
+  });
+  await prisma.conversation.deleteMany({
+    where: {
+      OR: [
+        { participants: { some: { userId: { in: userIds } } } },
+        { lostItem: { createdById: { in: userIds } } },
+        { foundItem: { createdById: { in: userIds } } },
+      ],
+    },
+  });
   await prisma.lostFoundMatch.deleteMany({
     where: {
       OR: [
@@ -599,15 +616,12 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
       expect(listed.createdBy?.email).toBeUndefined();
     }
 
-    // Both lost reporter AND found reporter receive one email each
-    expect(mockSendEmail).toHaveBeenCalledTimes(2);
-    const recipientsA = mockSendEmail.mock.calls.map((c) => c[0].to);
-    expect(recipientsA).toContain(lostOwner.profile.email);
-    expect(recipientsA).toContain(finder.profile.email);
+    // Per match/chat email policy: Resend MUST NOT send match emails (in-app + chat only)
+    expect(mockSendEmail).not.toHaveBeenCalled();
 
     // Re-running keyword match processor must deduplicate (no extra DB rows or emails)
     await processItemKeywordMatches(foundRes.body.data);
-    expect(mockSendEmail).toHaveBeenCalledTimes(2);
+    expect(mockSendEmail).not.toHaveBeenCalled();
 
     const [lostNotifRes, finderNotifRes] = await Promise.all([
       request(app).get('/api/notifications').set('Authorization', `Bearer ${lostOwner.token}`),
@@ -617,12 +631,12 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
     expect(lostNotifRes.status).toBe(200);
     expect(lostNotifRes.body.data.unreadCount).toBe(1);
     expect(lostNotifRes.body.data.notifications).toHaveLength(1);
-    expect(lostNotifRes.body.data.notifications[0].type).toBe('keyword_match');
+    expect(['keyword_match', 'ai_match']).toContain(lostNotifRes.body.data.notifications[0].type);
 
     expect(finderNotifRes.status).toBe(200);
     expect(finderNotifRes.body.data.unreadCount).toBe(1);
     expect(finderNotifRes.body.data.notifications).toHaveLength(1);
-    expect(finderNotifRes.body.data.notifications[0].type).toBe('keyword_match');
+    expect(['keyword_match', 'ai_match']).toContain(finderNotifRes.body.data.notifications[0].type);
 
     // Mark notification as read
     const notifId = lostNotifRes.body.data.notifications[0].id;
@@ -670,10 +684,7 @@ describe('Pukhraj — Member 2 Items, Storage, Claims & Notifications Suite (5 T
       });
     expect(lostSecondRes.status).toBe(201);
 
-    expect(mockSendEmail).toHaveBeenCalledTimes(2);
-    const recipientsB = mockSendEmail.mock.calls.map((c) => c[0].to);
-    expect(recipientsB).toContain(lostOwner2.profile.email);
-    expect(recipientsB).toContain(finder2.profile.email);
+    expect(mockSendEmail).not.toHaveBeenCalled();
 
     const [lost2Notifs, finder2Notifs] = await Promise.all([
       request(app).get('/api/notifications').set('Authorization', `Bearer ${lostOwner2.token}`),

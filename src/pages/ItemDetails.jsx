@@ -265,7 +265,21 @@ const ItemDetails = () => {
     );
   }
 
-  const { type, title, category, description, location, date, status, createdBy, createdAt } = item;
+  const {
+    type,
+    title,
+    category,
+    brand,
+    model,
+    color,
+    distinguishingFeatures,
+    description,
+    location,
+    date,
+    status,
+    createdBy,
+    createdAt,
+  } = item;
   const displayImage = item.imageUrl || item.image || '';
 
   const actionLabel = type === 'lost' ? '📦 I Found This Item' : '🔐 This Is My Item';
@@ -354,6 +368,27 @@ const ItemDetails = () => {
               <span className="meta-label">Date:</span>
               <span className="meta-value">{formatDate(date)}</span>
             </div>
+            {brand && (
+              <div className="meta-row">
+                <span className="meta-icon">🏭</span>
+                <span className="meta-label">Brand:</span>
+                <span className="meta-value">{brand}{model ? ` · ${model}` : ''}</span>
+              </div>
+            )}
+            {color && (
+              <div className="meta-row">
+                <span className="meta-icon">🎨</span>
+                <span className="meta-label">Color:</span>
+                <span className="meta-value">{color}</span>
+              </div>
+            )}
+            {distinguishingFeatures && (
+              <div className="meta-row">
+                <span className="meta-icon">✨</span>
+                <span className="meta-label">Distinguishing Features:</span>
+                <span className="meta-value">{distinguishingFeatures}</span>
+              </div>
+            )}
             {createdBy && (
               <div className="meta-row">
                 <span className="meta-icon">👤</span>
@@ -618,6 +653,22 @@ const ItemDetails = () => {
                           {counterItem.title}
                         </Link>
                         <StatusBadge status={m.matchStatus} size="sm" />
+                        {m.matchTier && (
+                          <span
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              padding: '0.15rem 0.5rem',
+                              borderRadius: '999px',
+                              background:
+                                m.matchTier === 'Strong potential match' ? '#DCFCE7' : '#FEF3C7',
+                              color:
+                                m.matchTier === 'Strong potential match' ? '#166534' : '#92400E',
+                            }}
+                          >
+                            {m.matchTier}
+                          </span>
+                        )}
                         <span
                           style={{
                             fontSize: '0.78rem',
@@ -628,20 +679,36 @@ const ItemDetails = () => {
                             color: '#1E40AF',
                           }}
                         >
-                          {Math.round(m.matchScore)}% match
+                          {Math.round(m.matchScore)}% similarity
                         </span>
                       </div>
                       <p style={{ fontSize: '0.82rem', color: 'var(--color-muted)', margin: '0.25rem 0 0' }}>
                         {counterItem.category} · {counterItem.location} · Status: {counterItem.status}
                       </p>
+                      {Array.isArray(m.reasons) && m.reasons.length > 0 && (
+                        <p style={{ fontSize: '0.78rem', color: '#475569', margin: '0.25rem 0 0' }}>
+                          Match reasons: {m.reasons.join(' · ')}
+                        </p>
+                      )}
                     </div>
-                    <Link
-                      to={`/item/${counterItem.id}`}
-                      className="btn btn--outline"
-                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
-                    >
-                      Inspect Match →
-                    </Link>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      {m.conversation?.id && (
+                        <Link
+                          to={`/chat/${m.conversation.id}`}
+                          className="btn btn--primary"
+                          style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
+                        >
+                          💬 Open Private Chat
+                        </Link>
+                      )}
+                      <Link
+                        to={`/item/${counterItem.id}`}
+                        className="btn btn--outline"
+                        style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
+                      >
+                        Inspect Match →
+                      </Link>
+                    </div>
                   </div>
                 );
               })}
