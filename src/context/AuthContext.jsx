@@ -19,7 +19,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(() => Boolean(isSupabaseConfigured && supabase));
   const [authError, setAuthError] = useState('');
 
-  const syncUserProfile = useCallback(async (activeSession) => {
+  const syncUserProfile = useCallback(async (activeSession, attempt = 0) => {
     if (!activeSession?.access_token) {
       setProfile(null);
       return null;
@@ -31,11 +31,18 @@ export function AuthProvider({ children }) {
       setAuthError('');
       return synced;
     } catch (err) {
+      if ((err.status === 429 || err.status >= 500) && attempt < 1) {
+        await new Promise((r) => setTimeout(r, 600));
+        return syncUserProfile(activeSession, attempt + 1);
+      }
+
       setAuthError(err.message || 'Failed to load user profile.');
       if (err.status === 401 && supabase) {
         await supabase.auth.signOut().catch(() => {});
         setSession(null);
         setProfile(null);
+      } else {
+        setProfile((prev) => (prev?.id === activeSession.user?.id ? prev : null));
       }
       return null;
     }

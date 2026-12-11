@@ -73,8 +73,7 @@ const Auth = ({ defaultMode = 'login' }) => {
   const [serverError, setServerError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpEmail, setOtpEmail] = useState('');
+  const [confirmEmailInput, setConfirmEmailInput] = useState('');
   const [confirmChecking, setConfirmChecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -109,7 +108,7 @@ const Auth = ({ defaultMode = 'login' }) => {
             isExpired
               ? mode === 'reset-password'
                 ? 'This password reset link has expired or was already used. Please request a new reset link.'
-                : 'This email verification link has expired or was already used. Request a new verification email or enter your 6-digit OTP code below.'
+                : 'This email verification link has expired or was already used. If your email was already verified, sign in directly—or resend a fresh verification link below.'
               : cb.errorDescription || 'Verification link is invalid or has expired.'
           );
         }
@@ -156,7 +155,7 @@ const Auth = ({ defaultMode = 'login' }) => {
             }
           } else if (!hasCallbackTokens && active) {
             setServerError(
-              'No active verification token was found in this link. Enter your email and 6-digit OTP code below, or resend the verification link.'
+              'No active verification token was found in this link. Enter your email below to resend the verification link, or sign in if already confirmed.'
             );
           }
         }
@@ -312,7 +311,8 @@ const Auth = ({ defaultMode = 'login' }) => {
   };
 
   const handleResendVerification = async () => {
-    const emailToResend = pendingConfirmationEmail || otpEmail.trim() || formData.email.trim();
+    const emailToResend =
+      pendingConfirmationEmail || confirmEmailInput.trim() || formData.email.trim();
     if (!emailToResend) {
       setServerError('Please enter your email address to resend the verification email.');
       return;
@@ -325,34 +325,6 @@ const Auth = ({ defaultMode = 'login' }) => {
       setSuccessMessage(`Verification email resent to ${emailToResend}.`);
     } catch (err) {
       setServerError(err.message || 'Could not resend verification email.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e) => {
-    e.preventDefault();
-    const emailToVerify = pendingConfirmationEmail || otpEmail.trim() || formData.email.trim();
-    const token = otpCode.trim();
-
-    if (!emailToVerify) {
-      setServerError('Please enter the email address associated with your account.');
-      return;
-    }
-    if (!/^\d{6}$/.test(token)) {
-      setServerError('Please enter the 6-digit verification code from your email.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setServerError('');
-    try {
-      await verifyEmailOtp({ email: emailToVerify, token, type: 'signup' });
-      setSuccessMessage('Email verified successfully! Your account is now active.');
-      setPendingConfirmationEmail('');
-      setOtpCode('');
-    } catch (err) {
-      setServerError(err.message || 'Invalid or expired 6-digit verification code.');
     } finally {
       setIsSubmitting(false);
     }
@@ -438,55 +410,30 @@ const Auth = ({ defaultMode = 'login' }) => {
           )}
 
           {!isAuthenticated && !successMessage && (
-            <form onSubmit={handleVerifyOtp} className="auth-form" style={{ marginTop: '0.75rem' }}>
+            <div className="auth-form" style={{ marginTop: '0.75rem' }}>
               <div className="form-field">
-                <label htmlFor="confirm-otp-email" className="form-label">
+                <label htmlFor="confirm-resend-email" className="form-label">
                   Email Address
                 </label>
                 <input
-                  id="confirm-otp-email"
+                  id="confirm-resend-email"
                   type="email"
                   className="form-input"
                   placeholder="name@campus.edu"
-                  value={otpEmail}
-                  onChange={(e) => setOtpEmail(e.target.value)}
+                  value={confirmEmailInput}
+                  onChange={(e) => setConfirmEmailInput(e.target.value)}
                   disabled={isSubmitting}
                 />
               </div>
-              <div className="form-field">
-                <label htmlFor="confirm-otp-code" className="form-label">
-                  6-Digit Verification Code (if provided in email)
-                </label>
-                <input
-                  id="confirm-otp-code"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  className="form-input"
-                  placeholder="123456"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  disabled={isSubmitting}
-                />
-              </div>
-              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                <button
-                  type="submit"
-                  className="btn btn--primary"
-                  disabled={isSubmitting || !isConfigured}
-                >
-                  {isSubmitting ? 'Verifying…' : 'Verify 6-Digit Code'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--outline"
-                  onClick={handleResendVerification}
-                  disabled={isSubmitting || !isConfigured}
-                >
-                  📧 Resend Link
-                </button>
-              </div>
-            </form>
+              <button
+                type="button"
+                className="btn btn--outline btn--full"
+                onClick={handleResendVerification}
+                disabled={isSubmitting || !isConfigured}
+              >
+                📧 Resend Verification Link
+              </button>
+            </div>
           )}
 
           <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1.25rem' }}>
@@ -611,30 +558,14 @@ const Auth = ({ defaultMode = 'login' }) => {
               borderRadius: '8px',
               border: '1px solid #BFDBFE',
               background: '#F8FAFC',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.6rem',
             }}
           >
-            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                aria-label="6-digit email verification code"
-                className="form-input"
-                placeholder="Enter 6-digit OTP code (optional)"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                disabled={isSubmitting}
-                style={{ flex: '1 1 180px' }}
-              />
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={handleVerifyOtp}
-                disabled={isSubmitting || !otpCode.trim()}
-              >
-                Verify OTP
-              </button>
-            </div>
+            <p style={{ margin: 0, fontSize: '0.88rem', color: '#1E3A8A' }}>
+              Check <strong>{pendingConfirmationEmail}</strong> and click the verification link before signing in.
+            </p>
             <button
               type="button"
               className="btn btn--outline btn--full"

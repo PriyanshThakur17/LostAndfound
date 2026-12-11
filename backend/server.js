@@ -37,6 +37,9 @@ export function createApp() {
   const env = getEnv();
   const app = express();
 
+  // Trust Render / Netlify reverse-proxy headers so rate limiting isolates each client IP
+  app.set('trust proxy', 1);
+
   // Security headers
   app.use(
     helmet({
@@ -71,22 +74,30 @@ export function createApp() {
   if (env.nodeEnv !== 'test') {
     const apiLimiter = rateLimit({
       windowMs: 15 * 60 * 1000,
-      max: 200,
+      max: 1000,
       standardHeaders: true,
       legacyHeaders: false,
+      skip: (req) =>
+        req.path === '/health' ||
+        req.path === '/auth/me' ||
+        req.path === '/auth/sync-profile',
       message: { success: false, message: 'Too many requests. Please try again later.' },
     });
 
-    const authLimiter = rateLimit({
+    const authActionLimiter = rateLimit({
       windowMs: 15 * 60 * 1000,
-      max: 30,
+      max: 60,
       standardHeaders: true,
       legacyHeaders: false,
       message: { success: false, message: 'Too many authentication attempts. Please try again later.' },
     });
 
     app.use('/api', apiLimiter);
-    app.use('/api/auth', authLimiter);
+    app.use('/api/auth/login', authActionLimiter);
+    app.use('/api/auth/register', authActionLimiter);
+    app.use('/api/auth/otp/send', authActionLimiter);
+    app.use('/api/auth/otp/verify', authActionLimiter);
+    app.use('/api/auth/forgot-password', authActionLimiter);
   }
 
   // Body parsing
