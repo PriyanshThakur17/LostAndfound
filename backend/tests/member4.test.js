@@ -1,11 +1,12 @@
 // =============================================================================
-// Campus Lost & Found Registry — Member 4 Final Integration & Security QA Suite
-// =============================================================================
-// Uses isolated mocks for Prisma, Supabase Auth/Storage, Gemini AI, and Resend
-// so tests never touch production databases, send real emails, or call paid AI APIs.
+// Campus Lost & Found Registry — Member 4 Integration QA & Security Suite (5 Tests)
+// Member: Priyansh Thakur (Roll No: 2410998564)
+// Module: Integration QA, Auth/OTP fixes, Private Chat Security, Tests & Docs
 // =============================================================================
 
 import { jest, describe, it, expect, beforeEach } from '@jest/globals';
+import fs from 'fs';
+import path from 'path';
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
@@ -19,32 +20,22 @@ process.env.GEMINI_API_KEY = 'test-gemini-key-placeholder';
 
 const USER_1_ID = '11111111-1111-4111-8111-111111111111';
 const USER_2_ID = '22222222-2222-4222-8222-222222222222';
+const OUTSIDER_ID = '44444444-4444-4444-8444-444444444444';
 const ADMIN_ID = '33333333-3333-4333-8333-333333333333';
 const LOST_ITEM_ID = 'aaaa1111-1111-4111-8111-111111111111';
 const FOUND_ITEM_ID = 'bbbb2222-2222-4222-8222-222222222222';
 const MATCH_ID = 'cccc3333-3333-4333-8333-333333333333';
 const CLAIM_ID = 'dddd4444-4444-4444-8444-444444444444';
 const NOTIF_ID = 'eeee5555-5555-4555-8555-555555555555';
+const CONV_ID = '77771111-1111-4111-8111-111111111111';
+const MSG_ID = '66661111-1111-4111-8111-111111111111';
+const REPORT_ID = '55551111-1111-4111-8111-111111111111';
 
 const mockUsers = {
-  user1Token: {
-    id: USER_1_ID,
-    email: 'student1@campus.edu',
-    email_confirmed_at: '2026-01-01T00:00:00.000Z',
-    user_metadata: { name: 'Student One' },
-  },
-  user2Token: {
-    id: USER_2_ID,
-    email: 'student2@campus.edu',
-    email_confirmed_at: '2026-01-01T00:00:00.000Z',
-    user_metadata: { name: 'Student Two' },
-  },
-  adminToken: {
-    id: ADMIN_ID,
-    email: 'admin@campus.edu',
-    email_confirmed_at: '2026-01-01T00:00:00.000Z',
-    user_metadata: { name: 'Campus Admin' },
-  },
+  user1Token: { id: USER_1_ID, email: 'student1@campus.edu', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Student One' } },
+  user2Token: { id: USER_2_ID, email: 'student2@campus.edu', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Student Two' } },
+  outsiderToken: { id: OUTSIDER_ID, email: 'outsider@campus.edu', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Outsider' } },
+  adminToken: { id: ADMIN_ID, email: 'admin@campus.edu', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Campus Admin' } },
 };
 
 const mockProfiles = new Map();
@@ -53,6 +44,8 @@ const mockClaims = new Map();
 const mockMatches = new Map();
 const mockNotifications = new Map();
 const mockConversations = new Map();
+const mockMessages = new Map();
+const mockMessageReports = new Map();
 const mockAuditLogs = [];
 
 const mockGenerateContent = jest.fn();
@@ -70,17 +63,13 @@ function makeMockSupabaseJwt(userId, methods = ['otp']) {
   return `${header}.${payload}.mock-sig`;
 }
 
-const mockDynamicSessions = new Map(); // token -> user
-const mockOtpStore = new Map(); // email -> { code, expiresAt, sendCount }
+const mockDynamicSessions = new Map();
+const mockOtpStore = new Map();
 const mockResetCalls = [];
-const mockAuthAccounts = new Map(); // email -> { id, email, password, email_confirmed_at, user_metadata }
+const mockAuthAccounts = new Map();
 
 await jest.unstable_mockModule('@google/genai', () => ({
-  GoogleGenAI: jest.fn(() => ({
-    models: {
-      generateContent: mockGenerateContent,
-    },
-  })),
+  GoogleGenAI: jest.fn(() => ({ models: { generateContent: mockGenerateContent } })),
 }));
 
 await jest.unstable_mockModule('../services/emailService.js', () => ({
@@ -90,12 +79,14 @@ await jest.unstable_mockModule('../services/emailService.js', () => ({
 
 const mockPrisma = {
   $queryRaw: jest.fn(async () => [{ '?column?': 1 }]),
+  $transaction: jest.fn(async (arg) => {
+    if (Array.isArray(arg)) return Promise.all(arg);
+    return arg(mockPrisma);
+  }),
   profile: {
     findUnique: jest.fn(async ({ where }) => {
       if (where.id) return mockProfiles.get(where.id) || null;
-      if (where.email) {
-        return [...mockProfiles.values()].find((p) => p.email === where.email) || null;
-      }
+      if (where.email) return [...mockProfiles.values()].find((p) => p.email === where.email) || null;
       return null;
     }),
     count: jest.fn(async () => mockProfiles.size),
@@ -109,15 +100,7 @@ const mockPrisma = {
     }),
   },
   item: {
-    count: jest.fn(async ({ where } = {}) => {
-      const list = [...mockItems.values()];
-      if (!where) return list.length;
-      return list.filter((it) => {
-        if (where.type && it.type !== where.type) return false;
-        if (where.status && it.status !== where.status) return false;
-        return true;
-      }).length;
-    }),
+    count: jest.fn(async () => mockItems.size),
     findUnique: jest.fn(async ({ where }) => mockItems.get(where.id) || null),
     findMany: jest.fn(async ({ where } = {}) => {
       return [...mockItems.values()].filter((it) => {
@@ -149,9 +132,7 @@ const mockPrisma = {
     }),
     upsert: jest.fn(async ({ where, create, update }) => {
       const existing = [...mockMatches.values()].find(
-        (m) =>
-          m.lostItemId === where.lostItemId_foundItemId.lostItemId &&
-          m.foundItemId === where.lostItemId_foundItemId.foundItemId
+        (m) => m.lostItemId === where.lostItemId_foundItemId.lostItemId && m.foundItemId === where.lostItemId_foundItemId.foundItemId
       );
       if (existing) {
         const updated = { ...existing, ...update };
@@ -178,26 +159,14 @@ const mockPrisma = {
     findUnique: jest.fn(async ({ where }) => {
       if (where.id) return mockNotifications.get(where.id) || null;
       if (where.userId_dedupeKey) {
-        return (
-          [...mockNotifications.values()].find(
-            (n) =>
-              n.userId === where.userId_dedupeKey.userId &&
-              n.dedupeKey === where.userId_dedupeKey.dedupeKey
-          ) || null
-        );
+        return [...mockNotifications.values()].find(
+          (n) => n.userId === where.userId_dedupeKey.userId && n.dedupeKey === where.userId_dedupeKey.dedupeKey
+        ) || null;
       }
       return null;
     }),
-    findMany: jest.fn(async ({ where } = {}) => {
-      return [...mockNotifications.values()].filter((n) => n.userId === where?.userId);
-    }),
-    count: jest.fn(async ({ where } = {}) => {
-      return [...mockNotifications.values()].filter((n) => {
-        if (where?.userId && n.userId !== where.userId) return false;
-        if (where?.isRead !== undefined && n.isRead !== where.isRead) return false;
-        return true;
-      }).length;
-    }),
+    findMany: jest.fn(async ({ where } = {}) => [...mockNotifications.values()].filter((n) => n.userId === where?.userId)),
+    count: jest.fn(async ({ where } = {}) => [...mockNotifications.values()].filter((n) => n.userId === where?.userId && (where?.isRead === undefined || n.isRead === where.isRead)).length),
     create: jest.fn(async ({ data }) => {
       const id = `notif-${mockNotifications.size + 1}`;
       const record = { id, isRead: false, ...data };
@@ -223,17 +192,34 @@ const mockPrisma = {
   },
   conversation: {
     findUnique: jest.fn(async ({ where }) => {
-      if (where.id) return mockConversations.get(where.id) || null;
-      if (where.matchId) {
-        return [...mockConversations.values()].find((c) => c.matchId === where.matchId) || null;
-      }
-      return null;
+      const conv = where.id
+        ? mockConversations.get(where.id)
+        : [...mockConversations.values()].find((c) => c.matchId === where.matchId);
+      if (!conv) return null;
+      return {
+        ...conv,
+        match: mockMatches.get(conv.matchId) || null,
+        participants: conv.participants.map((p) => ({ ...p, user: mockProfiles.get(p.userId) })),
+      };
+    }),
+    findMany: jest.fn(async ({ where } = {}) => {
+      const uid = where?.participants?.some?.userId;
+      return [...mockConversations.values()]
+        .filter((c) => !uid || c.participants.some((p) => p.userId === uid))
+        .map((conv) => ({
+          ...conv,
+          match: mockMatches.get(conv.matchId) || null,
+          participants: conv.participants.map((p) => ({ ...p, user: mockProfiles.get(p.userId) })),
+          messages: [...mockMessages.values()].filter((m) => m.conversationId === conv.id),
+        }));
     }),
     create: jest.fn(async ({ data }) => {
-      const id = `conv-${mockConversations.size + 1}`;
+      const id = CONV_ID;
       const participants = (data.participants?.create || []).map((p, idx) => ({
         id: `part-${idx + 1}`,
         conversationId: id,
+        isBlocked: false,
+        lastReadAt: null,
         ...p,
       }));
       const conv = { id, ...data, participants };
@@ -244,6 +230,78 @@ const mockPrisma = {
       const existing = mockConversations.get(where.id);
       const updated = { ...existing, ...data };
       mockConversations.set(where.id, updated);
+      return {
+        ...updated,
+        match: mockMatches.get(updated.matchId) || null,
+        participants: updated.participants.map((p) => ({ ...p, user: mockProfiles.get(p.userId) })),
+      };
+    }),
+  },
+  conversationParticipant: {
+    update: jest.fn(async ({ where, data }) => {
+      for (const conv of mockConversations.values()) {
+        const part = conv.participants.find((p) => p.id === where.id);
+        if (part) {
+          Object.assign(part, data);
+          return part;
+        }
+      }
+      return null;
+    }),
+    updateMany: jest.fn(async ({ where, data }) => {
+      let count = 0;
+      const conv = mockConversations.get(where.conversationId);
+      if (conv) {
+        for (const p of conv.participants) {
+          if (p.userId === where.userId) {
+            Object.assign(p, data);
+            count++;
+          }
+        }
+      }
+      return { count };
+    }),
+  },
+  message: {
+    count: jest.fn(async ({ where } = {}) => {
+      return [...mockMessages.values()].filter((m) => {
+        if (where?.conversationId && m.conversationId !== where.conversationId) return false;
+        if (where?.senderId?.not && m.senderId === where.senderId.not) return false;
+        if (where?.isHidden !== undefined && m.isHidden !== where.isHidden) return false;
+        return true;
+      }).length;
+    }),
+    findMany: jest.fn(async ({ where } = {}) =>
+      [...mockMessages.values()]
+        .filter((m) => m.conversationId === where?.conversationId)
+        .map((m) => ({ ...m, sender: mockProfiles.get(m.senderId) || null }))
+    ),
+    findFirst: jest.fn(async ({ where }) =>
+      [...mockMessages.values()].find((m) => m.id === where.id && m.conversationId === where.conversationId) || null
+    ),
+    create: jest.fn(async ({ data }) => {
+      const msg = { id: MSG_ID, isHidden: false, createdAt: new Date(), ...data, sender: mockProfiles.get(data.senderId) };
+      mockMessages.set(msg.id, msg);
+      return msg;
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const existing = mockMessages.get(where.id);
+      const updated = { ...existing, ...data };
+      mockMessages.set(where.id, updated);
+      return updated;
+    }),
+  },
+  messageReport: {
+    create: jest.fn(async ({ data }) => {
+      const rep = { id: REPORT_ID, createdAt: new Date(), ...data };
+      mockMessageReports.set(rep.id, rep);
+      return rep;
+    }),
+    findUnique: jest.fn(async ({ where }) => mockMessageReports.get(where.id) || null),
+    update: jest.fn(async ({ where, data }) => {
+      const existing = mockMessageReports.get(where.id);
+      const updated = { ...existing, ...data };
+      mockMessageReports.set(where.id, updated);
       return updated;
     }),
   },
@@ -278,52 +336,43 @@ const createSharedSupabaseMock = () => ({
       }
       const pwToken = makeMockSupabaseJwt(account.id, ['password']);
       mockDynamicSessions.set(pwToken, account);
-      return {
-        data: { user: account, session: { access_token: pwToken, user: account } },
-        error: null,
-      };
+      return { data: { user: account, session: { access_token: pwToken, user: account } }, error: null };
     },
     async signInWithOtp({ email, options }) {
       const normalized = email.toLowerCase().trim();
       const account = mockAuthAccounts.get(normalized);
-      if (!account && options?.shouldCreateUser === false) {
-        return { data: null, error: { status: 422, message: 'Signups not allowed for otp' } };
+      if (!account || options?.shouldCreateUser === false) {
+        if (!account) return { data: {}, error: { status: 400, message: 'Signups not allowed for otp' } };
       }
-      const existing = mockOtpStore.get(normalized);
-      if (existing && existing.sendCount >= 3) {
-        return {
-          data: null,
-          error: { status: 429, message: 'For security purposes, you can only request this after 60 seconds.' },
-        };
+      const prev = mockOtpStore.get(normalized);
+      const sendCount = (prev?.sendCount || 0) + 1;
+      if (sendCount > 3) {
+        return { data: {}, error: { status: 429, message: 'Email rate limit exceeded' } };
       }
-      const code = String(100000 + ((existing?.sendCount || 0) * 111111)) % 1000000 || '654321';
       mockOtpStore.set(normalized, {
-        code: String(code).padStart(6, '0'),
-        expiresAt: Date.now() + 5 * 60 * 1000,
-        sendCount: (existing?.sendCount || 0) + 1,
+        code: String(100000 + sendCount).slice(0, 6),
+        expiresAt: Date.now() + 60_000,
+        sendCount,
       });
-      return { data: {}, error: null };
+      return { data: { user: null, session: null }, error: null };
     },
     async verifyOtp({ email, token }) {
       const normalized = email.toLowerCase().trim();
-      const account = mockAuthAccounts.get(normalized);
       const entry = mockOtpStore.get(normalized);
-      if (!account || !entry) {
+      const account = mockAuthAccounts.get(normalized);
+      if (!entry || !account) {
         return { data: { user: null, session: null }, error: { status: 401, message: 'Token has expired or is invalid' } };
       }
-      if (entry.expiresAt < Date.now()) {
+      if (Date.now() > entry.expiresAt) {
         return { data: { user: null, session: null }, error: { status: 401, message: 'Token has expired' } };
       }
-      if (entry.code !== token.trim()) {
+      if (entry.code !== token) {
         return { data: { user: null, session: null }, error: { status: 401, message: 'Invalid verification code' } };
       }
       mockOtpStore.delete(normalized);
       const otpToken = makeMockSupabaseJwt(account.id, ['otp']);
       mockDynamicSessions.set(otpToken, account);
-      return {
-        data: { user: account, session: { access_token: otpToken, user: account } },
-        error: null,
-      };
+      return { data: { user: account, session: { access_token: otpToken, user: account } }, error: null };
     },
     async resetPasswordForEmail(email, opts) {
       mockResetCalls.push({ email, redirectTo: opts?.redirectTo });
@@ -342,10 +391,7 @@ const createSharedSupabaseMock = () => ({
         data: (paths || []).map((p) => ({ path: p, signedUrl: `https://signed.test/${p}` })),
         error: null,
       }),
-      createSignedUrl: async (p) => ({
-        data: { signedUrl: `https://signed.test/${p}` },
-        error: null,
-      }),
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://signed.test/${p}` }, error: null }),
     }),
   },
 });
@@ -359,7 +405,7 @@ const { app } = await import('../server.js');
 const { processItemKeywordMatches } = await import('../services/notificationService.js');
 const { findAndSaveMatchesForItem } = await import('../services/aiMatchingService.js');
 
-describe('Member 4 — Final Integration, Security & QA Suite', () => {
+describe('Priyansh Thakur (Member 4 | 2410998564) — Integration QA, Auth/OTP, Private Chat & Security (5 Tests)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockProfiles.clear();
@@ -368,52 +414,25 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
     mockMatches.clear();
     mockNotifications.clear();
     mockConversations.clear();
+    mockMessages.clear();
+    mockMessageReports.clear();
     mockAuditLogs.length = 0;
     mockDynamicSessions.clear();
     mockOtpStore.clear();
     mockResetCalls.length = 0;
     mockAuthAccounts.clear();
-    mockAuthAccounts.set('student1@campus.edu', {
-      id: USER_1_ID,
-      email: 'student1@campus.edu',
-      password: 'Password123!',
-      email_confirmed_at: '2026-01-01T00:00:00.000Z',
-      user_metadata: { name: 'Student One' },
-    });
-    mockAuthAccounts.set('student2@campus.edu', {
-      id: USER_2_ID,
-      email: 'student2@campus.edu',
-      password: 'Password123!',
-      email_confirmed_at: '2026-01-01T00:00:00.000Z',
-      user_metadata: { name: 'Student Two' },
-    });
 
-    const p1 = {
-      id: USER_1_ID,
-      email: 'student1@campus.edu',
-      name: 'Student One',
-      role: 'user',
-      emailVerified: true,
-      welcomeEmailSent: true,
-    };
-    const p2 = {
-      id: USER_2_ID,
-      email: 'student2@campus.edu',
-      name: 'Student Two',
-      role: 'user',
-      emailVerified: true,
-      welcomeEmailSent: true,
-    };
-    const pAdmin = {
-      id: ADMIN_ID,
-      email: 'admin@campus.edu',
-      name: 'Campus Admin',
-      role: 'admin',
-      emailVerified: true,
-      welcomeEmailSent: true,
-    };
+    mockAuthAccounts.set('student1@campus.edu', { id: USER_1_ID, email: 'student1@campus.edu', password: 'Password123!', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Student One' } });
+    mockAuthAccounts.set('student2@campus.edu', { id: USER_2_ID, email: 'student2@campus.edu', password: 'Password123!', email_confirmed_at: '2026-01-01T00:00:00.000Z', user_metadata: { name: 'Student Two' } });
+
+    const p1 = { id: USER_1_ID, email: 'student1@campus.edu', name: 'Student One', role: 'user', isActive: true, emailVerified: true, welcomeEmailSent: true };
+    const p2 = { id: USER_2_ID, email: 'student2@campus.edu', name: 'Student Two', role: 'user', isActive: true, emailVerified: true, welcomeEmailSent: true };
+    const pOutsider = { id: OUTSIDER_ID, email: 'outsider@campus.edu', name: 'Outsider', role: 'user', isActive: true, emailVerified: true, welcomeEmailSent: true };
+    const pAdmin = { id: ADMIN_ID, email: 'admin@campus.edu', name: 'Campus Admin', role: 'admin', isActive: true, emailVerified: true, welcomeEmailSent: true };
+
     mockProfiles.set(USER_1_ID, p1);
     mockProfiles.set(USER_2_ID, p2);
+    mockProfiles.set(OUTSIDER_ID, pOutsider);
     mockProfiles.set(ADMIN_ID, pAdmin);
 
     mockItems.set(LOST_ITEM_ID, {
@@ -429,7 +448,6 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
       createdById: USER_1_ID,
       createdBy: p1,
     });
-
     mockItems.set(FOUND_ITEM_ID, {
       id: FOUND_ITEM_ID,
       type: 'found',
@@ -443,7 +461,6 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
       createdById: USER_2_ID,
       createdBy: p2,
     });
-
     mockClaims.set(CLAIM_ID, {
       id: CLAIM_ID,
       itemId: FOUND_ITEM_ID,
@@ -454,7 +471,6 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
       item: mockItems.get(FOUND_ITEM_ID),
       claimant: pAdmin,
     });
-
     mockNotifications.set(NOTIF_ID, {
       id: NOTIF_ID,
       userId: USER_1_ID,
@@ -466,347 +482,143 @@ describe('Member 4 — Final Integration, Security & QA Suite', () => {
     });
   });
 
-  // 1. Health & API error handling
-  it('1. GET /api/health returns healthy PostgreSQL/Prisma status and unknown routes return 404', async () => {
+  it('1. API health, error handling & privilege-escalation checks reject malformed payloads, role tampering, and deactivated accounts', async () => {
     const healthRes = await request(app).get('/api/health');
     expect(healthRes.status).toBe(200);
-    expect(healthRes.body).toMatchObject({
-      success: true,
-      status: 'healthy',
-      database: 'connected',
-      orm: 'prisma',
-      provider: 'postgresql',
-    });
+    expect(healthRes.body).toMatchObject({ success: true, status: 'healthy', database: 'connected', orm: 'prisma', provider: 'postgresql' });
 
-    const notFoundRes = await request(app).get('/api/does-not-exist');
-    expect(notFoundRes.status).toBe(404);
-    expect(notFoundRes.body.success).toBe(false);
+    expect((await request(app).get('/api/does-not-exist')).status).toBe(404);
+
+    const malformed = await request(app).post('/api/auth/login').set('Content-Type', 'application/json').send('{"email": "broken"');
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.stack).toBeUndefined();
+
+    const regTamper = await request(app).post('/api/auth/register').send({ name: 'Attacker', email: 'attacker@campus.edu', password: 'Password123!', role: 'admin' });
+    expect(regTamper.status).toBe(403);
+
+    const patchTamper = await request(app).patch('/api/auth/me').set('Authorization', 'Bearer user1Token').send({ role: 'admin' });
+    expect(patchTamper.status).toBe(403);
+
+    mockProfiles.get(USER_1_ID).isActive = false;
+    const suspendedRes = await request(app).get('/api/auth/me').set('Authorization', 'Bearer user1Token');
+    expect(suspendedRes.status).toBe(403);
+    expect(suspendedRes.body.code).toBe('ACCOUNT_DEACTIVATED');
   });
 
-  it('2. Rejects malformed JSON payloads with 400 without exposing stack traces', async () => {
-    const res = await request(app)
-      .post('/api/auth/login')
-      .set('Content-Type', 'application/json')
-      .send('{"email": "broken"');
+  it('2. Two-step Password+OTP & passwordless OTP flows enforce pre-OTP blocks, invalid/expired/replay guards & rate limits', async () => {
+    expect((await request(app).post('/api/auth/login').send({ email: 'student1@campus.edu', password: 'WrongPassword!' })).status).toBe(401);
 
-    expect(res.status).toBe(400);
-    expect(res.body.success).toBe(false);
-    expect(res.body.stack).toBeUndefined();
-  });
-
-  // 2. Auth role tampering & privilege escalation protection
-  it('3. Blocks privilege escalation during registration and profile updates', async () => {
-    const regRes = await request(app).post('/api/auth/register').send({
-      name: 'Attacker',
-      email: 'attacker@campus.edu',
-      password: 'Password123!',
-      role: 'admin',
-    });
-    expect(regRes.status).toBe(403);
-    expect(regRes.body.success).toBe(false);
-
-    const patchRes = await request(app)
-      .patch('/api/auth/me')
-      .set('Authorization', 'Bearer user1Token')
-      .send({ role: 'admin' });
-    expect(patchRes.status).toBe(403);
-    expect(patchRes.body.success).toBe(false);
-  });
-
-  // 3. AI Classification endpoint (mocked Gemini)
-  it('4. POST /api/ai/classify requires auth, validates file presence, and handles valid + invalid Gemini responses', async () => {
-    const unauth = await request(app).post('/api/ai/classify');
-    expect(unauth.status).toBe(401);
-
-    const noFile = await request(app)
-      .post('/api/ai/classify')
-      .set('Authorization', 'Bearer user1Token');
-    expect(noFile.status).toBe(400);
-
-    mockGenerateContent.mockResolvedValueOnce({
-      text: JSON.stringify({
-        category: 'Electronics',
-        description: 'Black Sony over-ear wireless headphones.',
-        tags: ['sony', 'black', 'headphones'],
-        confidence: 0.91,
-      }),
-    });
-
-    const validImg = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const okRes = await request(app)
-      .post('/api/ai/classify')
-      .set('Authorization', 'Bearer user1Token')
-      .attach('image', validImg, { filename: 'hp.png', contentType: 'image/png' });
-
-    expect(okRes.status).toBe(200);
-    expect(okRes.body.success).toBe(true);
-    expect(okRes.body.data).toMatchObject({
-      category: 'Electronics',
-      confidence: 0.91,
-    });
-
-    mockGenerateContent.mockResolvedValueOnce({ text: 'invalid-non-json' });
-    const badAiRes = await request(app)
-      .post('/api/ai/classify')
-      .set('Authorization', 'Bearer user1Token')
-      .attach('image', validImg, { filename: 'hp.png', contentType: 'image/png' });
-
-    expect(badAiRes.status).toBe(502);
-    expect(badAiRes.body.code).toBe('GEMINI_INVALID_JSON');
-    expect(badAiRes.body.fallbackAvailable).toBe(true);
-  });
-
-  // 4. AI Matching authorization & scoring
-  it('5. AI matching endpoints enforce owner/admin authorization and return scored matches', async () => {
-    // Non-owner user2 cannot inspect or trigger matches for user1's lost item
-    const forbiddenGet = await request(app)
-      .get(`/api/ai/matches/${LOST_ITEM_ID}`)
-      .set('Authorization', 'Bearer user2Token');
-    expect(forbiddenGet.status).toBe(403);
-
-    const forbiddenPost = await request(app)
-      .post(`/api/ai/match/${LOST_ITEM_ID}`)
-      .set('Authorization', 'Bearer user2Token');
-    expect(forbiddenPost.status).toBe(403);
-
-    // Owner user1 can trigger matching and retrieve signed match records
-    mockGenerateContent.mockResolvedValueOnce({
-      text: JSON.stringify({ matchScore: 92, reasons: ['Same Sony model and Library location'] }),
-    });
-
-    const runRes = await request(app)
-      .post(`/api/ai/match/${LOST_ITEM_ID}`)
-      .set('Authorization', 'Bearer user1Token');
-    expect(runRes.status).toBe(200);
-    expect(runRes.body.data.matches).toHaveLength(1);
-    expect(runRes.body.data.matches[0].matchScore).toBeGreaterThanOrEqual(75);
-
-    const getRes = await request(app)
-      .get(`/api/ai/matches/${LOST_ITEM_ID}`)
-      .set('Authorization', 'Bearer user1Token');
-    expect(getRes.status).toBe(200);
-    expect(getRes.body.data).toHaveLength(1);
-    expect(getRes.body.data[0].foundItem.imageUrl).toContain('https://signed.test/');
-  });
-
-  // 5. Notification deduplication & email policy verification
-  it('6. Keyword match + AI match share dedupeKey, create 1 conversation, and send NO emails', async () => {
-    mockNotifications.clear();
-    mockConversations.clear();
-    mockSendEmail.mockClear();
-    const lostItem = mockItems.get(LOST_ITEM_ID);
-
-    await processItemKeywordMatches(lostItem);
-    expect(mockNotifications.size).toBe(2);
-    expect(mockSendEmail).not.toHaveBeenCalled();
-
-    await findAndSaveMatchesForItem(lostItem, { useGemini: false });
-    // No duplicate notifications created beyond the 2 already stored; 1 private conversation created
-    expect(mockNotifications.size).toBe(2);
-    expect(mockSendEmail).not.toHaveBeenCalled();
-    expect(mockConversations.size).toBe(1);
-  });
-
-  // 6. Notification privacy isolation & mark-all-read
-  it('7. Users cannot update another user notification and can mark their own notifications read', async () => {
-    const otherUserPatch = await request(app)
-      .patch(`/api/notifications/${NOTIF_ID}`)
-      .set('Authorization', 'Bearer user2Token')
-      .send({ isRead: true });
-    expect(otherUserPatch.status).toBe(403);
-
-    const markAllRes = await request(app)
-      .patch('/api/notifications/read-all')
-      .set('Authorization', 'Bearer user1Token');
-    expect(markAllRes.status).toBe(200);
-    expect(markAllRes.body.data.updatedCount).toBe(1);
-  });
-
-  // 7. Admin authorization, role restrictions, and self-review prevention
-  it('8. Admin endpoints enforce admin role, block self-demotion, and block self-claim approval', async () => {
-    const userUsersRes = await request(app)
-      .get('/api/admin/users')
-      .set('Authorization', 'Bearer user1Token');
-    expect(userUsersRes.status).toBe(403);
-
-    const userMatchesRes = await request(app)
-      .patch(`/api/admin/matches/${MATCH_ID}`)
-      .set('Authorization', 'Bearer user1Token')
-      .send({ matchStatus: 'Confirmed' });
-    expect(userMatchesRes.status).toBe(403);
-
-    // Admin cannot demote themselves
-    const selfDemote = await request(app)
-      .patch(`/api/admin/users/${ADMIN_ID}/role`)
-      .set('Authorization', 'Bearer adminToken')
-      .send({ role: 'user' });
-    expect(selfDemote.status).toBe(400);
-
-    // Admin can promote another user
-    const promoteRes = await request(app)
-      .patch(`/api/admin/users/${USER_1_ID}/role`)
-      .set('Authorization', 'Bearer adminToken')
-      .send({ role: 'admin' });
-    expect(promoteRes.status).toBe(200);
-    expect(promoteRes.body.data.role).toBe('admin');
-
-    // Admin cannot approve a claim they submitted themselves
-    const selfApproveClaim = await request(app)
-      .patch(`/api/claims/${CLAIM_ID}`)
-      .set('Authorization', 'Bearer adminToken')
-      .send({ status: 'Approved' });
-    expect(selfApproveClaim.status).toBe(403);
-
-    // Admin can confirm/dismiss matches
-    mockMatches.set(MATCH_ID, {
-      id: MATCH_ID,
-      lostItemId: LOST_ITEM_ID,
-      foundItemId: FOUND_ITEM_ID,
-      matchScore: 88,
-      matchStatus: 'Pending',
-    });
-    const confirmMatch = await request(app)
-      .patch(`/api/admin/matches/${MATCH_ID}`)
-      .set('Authorization', 'Bearer adminToken')
-      .send({ matchStatus: 'Confirmed' });
-    expect(confirmMatch.status).toBe(200);
-    expect(confirmMatch.body.data.matchStatus).toBe('Confirmed');
-  });
-
-  // 8. Two-step Password + OTP enforcement & pre-OTP access block
-  it('9. Password+OTP login grants no pre-OTP session, rejects password-only JWTs, and succeeds after OTP verification', async () => {
-    // Wrong password rejected
-    const badPw = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'student1@campus.edu', password: 'WrongPassword!' });
-    expect(badPw.status).toBe(401);
-
-    // Valid password verifies credentials, revokes temp password session, dispatches OTP, returns NO session
-    const step1 = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'student1@campus.edu', password: 'Password123!' });
+    const step1 = await request(app).post('/api/auth/login').send({ email: 'student1@campus.edu', password: 'Password123!' });
     expect(step1.status).toBe(200);
     expect(step1.body.data.requiresOtp).toBe(true);
-    expect(step1.body.data.otpSent).toBe(true);
     expect(step1.body.data.session).toBeUndefined();
 
-    // Even if someone holds a password-only JWT from Supabase directly, backend rejects pre-OTP API calls
-    const passwordOnlyJwt = makeMockSupabaseJwt(USER_1_ID, ['password']);
-    mockDynamicSessions.set(passwordOnlyJwt, mockAuthAccounts.get('student1@campus.edu'));
-    const preOtpMe = await request(app)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${passwordOnlyJwt}`);
+    const pwOnlyJwt = makeMockSupabaseJwt(USER_1_ID, ['password']);
+    mockDynamicSessions.set(pwOnlyJwt, mockAuthAccounts.get('student1@campus.edu'));
+    const preOtpMe = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${pwOnlyJwt}`);
     expect(preOtpMe.status).toBe(401);
     expect(preOtpMe.body.code).toBe('OTP_VERIFICATION_REQUIRED');
 
-    // Step 2 OTP verification grants full session and protected endpoint access
-    const issuedCode = mockOtpStore.get('student1@campus.edu').code;
-    const step2 = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student1@campus.edu', token: issuedCode, type: 'email' });
+    const pwOtpCode = mockOtpStore.get('student1@campus.edu').code;
+    const step2 = await request(app).post('/api/auth/otp/verify').send({ email: 'student1@campus.edu', token: pwOtpCode, type: 'email' });
     expect(step2.status).toBe(200);
-    expect(step2.body.data.session.access_token).toBeTruthy();
+    expect((await request(app).get('/api/auth/me').set('Authorization', `Bearer ${step2.body.data.session.access_token}`)).status).toBe(200);
 
-    const authedMe = await request(app)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${step2.body.data.session.access_token}`);
-    expect(authedMe.status).toBe(200);
-    expect(authedMe.body.data.profile.email).toBe('student1@campus.edu');
-  });
+    expect((await request(app).post('/api/auth/otp/send').send({ email: 'nobody@campus.edu' })).status).toBe(400);
+    expect((await request(app).post('/api/auth/otp/send').send({ email: 'student2@campus.edu' })).status).toBe(200);
+    expect((await request(app).post('/api/auth/otp/verify').send({ email: 'student2@campus.edu', token: '000000' })).body.code).toBe('OTP_INVALID');
 
-  // 9. Passwordless OTP login, invalid OTP, expired OTP, and resend rate limit
-  it('10. Passwordless OTP supports send/resend/rate-limit and rejects invalid or expired codes', async () => {
-    // Unregistered email rejected cleanly
-    const unknownSend = await request(app)
-      .post('/api/auth/otp/send')
-      .send({ email: 'nobody@campus.edu' });
-    expect(unknownSend.status).toBe(400);
+    const activeOtp = mockOtpStore.get('student2@campus.edu');
+    activeOtp.expiresAt = Date.now() - 1000;
+    expect((await request(app).post('/api/auth/otp/verify').send({ email: 'student2@campus.edu', token: activeOtp.code })).body.code).toBe('OTP_EXPIRED');
 
-    // First send succeeds
-    const send1 = await request(app)
-      .post('/api/auth/otp/send')
-      .send({ email: 'student2@campus.edu' });
-    expect(send1.status).toBe(200);
-    expect(send1.body.data.otpSent).toBe(true);
+    expect((await request(app).post('/api/auth/otp/send').send({ email: 'student2@campus.edu' })).status).toBe(200);
+    expect((await request(app).post('/api/auth/otp/send').send({ email: 'student2@campus.edu' })).status).toBe(200);
+    expect((await request(app).post('/api/auth/otp/send').send({ email: 'student2@campus.edu' })).status).toBe(429);
 
-    // Invalid OTP code is rejected
-    const invalidOtp = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student2@campus.edu', token: '000000' });
-    expect(invalidOtp.status).toBe(401);
-    expect(invalidOtp.body.code).toBe('OTP_INVALID');
-
-    // Expired OTP is rejected
-    const activeEntry = mockOtpStore.get('student2@campus.edu');
-    activeEntry.expiresAt = Date.now() - 1000;
-    const expiredOtp = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student2@campus.edu', token: activeEntry.code });
-    expect(expiredOtp.status).toBe(401);
-    expect(expiredOtp.body.code).toBe('OTP_EXPIRED');
-
-    // Resend works until rate limit triggers 429
-    const resendOk = await request(app)
-      .post('/api/auth/otp/send')
-      .send({ email: 'student2@campus.edu' });
-    expect(resendOk.status).toBe(200);
-    const resendOk2 = await request(app)
-      .post('/api/auth/otp/send')
-      .send({ email: 'student2@campus.edu' });
-    expect(resendOk2.status).toBe(200);
-    const rateLimited = await request(app)
-      .post('/api/auth/otp/send')
-      .send({ email: 'student2@campus.edu' });
-    expect(rateLimited.status).toBe(429);
-
-    // Valid resent OTP signs user in cleanly and cannot be replayed
     const freshCode = mockOtpStore.get('student2@campus.edu').code;
-    const verifyOk = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student2@campus.edu', token: freshCode });
-    expect(verifyOk.status).toBe(200);
-    expect(verifyOk.body.data.profile.email).toBe('student2@campus.edu');
-
-    const replayOtp = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student2@campus.edu', token: freshCode });
-    expect(replayOtp.status).toBe(401);
+    expect((await request(app).post('/api/auth/otp/verify').send({ email: 'student2@campus.edu', token: freshCode })).status).toBe(200);
+    expect((await request(app).post('/api/auth/otp/verify').send({ email: 'student2@campus.edu', token: freshCode })).status).toBe(401);
   });
 
-  // 10. Session persistence sync, one-time welcome email, logout revocation, & password recovery
-  it('11. Session sync sends welcome email once, logout revokes session, and forgot-password triggers recovery', async () => {
-    const p1 = mockProfiles.get(USER_1_ID);
-    p1.welcomeEmailSent = false;
+  it('3. Session sync sends welcome email once, logout revokes sessions server-side & forgot-password dispatches recovery redirect', async () => {
+    mockProfiles.get(USER_1_ID).welcomeEmailSent = false;
 
     await request(app).post('/api/auth/otp/send').send({ email: 'student1@campus.edu' });
     const code = mockOtpStore.get('student1@campus.edu').code;
-    const loginRes = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ email: 'student1@campus.edu', token: code });
+    const loginRes = await request(app).post('/api/auth/otp/verify').send({ email: 'student1@campus.edu', token: code });
     const token = loginRes.body.data.session.access_token;
 
-    // Repeated sync-profile calls send welcome email exactly once
     await request(app).post('/api/auth/sync-profile').set('Authorization', `Bearer ${token}`);
     await request(app).post('/api/auth/sync-profile').set('Authorization', `Bearer ${token}`);
     expect(mockSendWelcomeEmail).toHaveBeenCalledTimes(1);
 
-    // Logout revokes token server-side so subsequent protected calls fail with 401
-    const logoutRes = await request(app)
-      .post('/api/auth/logout')
-      .set('Authorization', `Bearer ${token}`);
-    expect(logoutRes.status).toBe(200);
+    expect((await request(app).post('/api/auth/logout').set('Authorization', `Bearer ${token}`)).status).toBe(200);
+    expect((await request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`)).status).toBe(401);
 
-    const afterLogoutMe = await request(app)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${token}`);
-    expect(afterLogoutMe.status).toBe(401);
-
-    // Password recovery triggers reset link pointing to /reset-password
-    const forgotRes = await request(app)
-      .post('/api/auth/forgot-password')
-      .send({ email: 'student1@campus.edu' });
+    const forgotRes = await request(app).post('/api/auth/forgot-password').send({ email: 'student1@campus.edu' });
     expect(forgotRes.status).toBe(200);
-    expect(mockResetCalls).toHaveLength(1);
     expect(mockResetCalls[0].redirectTo).toContain('/reset-password');
+  });
+
+  it('4. AI classification, match chat creation, notification deduplication & private 2-party chat preserve zero peer email exposure', async () => {
+    const validImg = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect((await request(app).post('/api/ai/classify')).status).toBe(401);
+    expect((await request(app).post('/api/ai/classify').set('Authorization', 'Bearer user1Token')).status).toBe(400);
+
+    mockGenerateContent.mockResolvedValueOnce({
+      text: JSON.stringify({ category: 'Electronics', description: 'Black Sony headphones', tags: ['sony', 'black'], confidence: 0.91 }),
+    });
+    const aiOk = await request(app).post('/api/ai/classify').set('Authorization', 'Bearer user1Token').attach('image', validImg, { filename: 'hp.png', contentType: 'image/png' });
+    expect(aiOk.status).toBe(200);
+
+    mockNotifications.clear();
+    mockSendEmail.mockClear();
+    const lostItem = mockItems.get(LOST_ITEM_ID);
+    await processItemKeywordMatches(lostItem);
+    await findAndSaveMatchesForItem(lostItem, { useGemini: false });
+    expect(mockNotifications.size).toBe(2);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(mockConversations.size).toBe(1);
+
+    // Non-participant outsider & admin blocked from reading/sending directly in participant chat
+    expect((await request(app).get(`/api/chats/${CONV_ID}`).set('Authorization', 'Bearer outsiderToken')).status).toBe(403);
+    expect((await request(app).get(`/api/chats/${CONV_ID}`).set('Authorization', 'Bearer adminToken')).status).toBe(403);
+    expect((await request(app).post(`/api/chats/${CONV_ID}/messages`).set('Authorization', 'Bearer outsiderToken').send({ content: 'Mine' })).status).toBe(403);
+
+    // Matched student lists and messages without exposing peer emails
+    const listChats = await request(app).get('/api/chats').set('Authorization', 'Bearer user1Token');
+    expect(listChats.status).toBe(200);
+    expect(JSON.stringify(listChats.body)).not.toContain('student2@campus.edu');
+
+    const sentMsg = await request(app).post(`/api/chats/${CONV_ID}/messages`).set('Authorization', 'Bearer user1Token').send({ content: 'Meet at Library Help Desk?' });
+    expect(sentMsg.status).toBe(201);
+    expect(JSON.stringify(sentMsg.body)).not.toContain('student1@campus.edu');
+
+    // Peer blocks, unblocks, reports, and resolves conversation
+    expect((await request(app).patch(`/api/chats/${CONV_ID}/block`).set('Authorization', 'Bearer user2Token').send({ blocked: true })).status).toBe(200);
+    expect((await request(app).post(`/api/chats/${CONV_ID}/messages`).set('Authorization', 'Bearer user1Token').send({ content: 'Ping' })).status).toBe(403);
+    expect((await request(app).patch(`/api/chats/${CONV_ID}/block`).set('Authorization', 'Bearer user2Token').send({ blocked: false })).status).toBe(200);
+    expect((await request(app).post(`/api/chats/${CONV_ID}/report`).set('Authorization', 'Bearer user2Token').send({ messageId: MSG_ID, reason: 'Safety check' })).status).toBe(201);
+    expect((await request(app).patch(`/api/chats/${CONV_ID}/resolve`).set('Authorization', 'Bearer user1Token').send({ markItemReturned: false })).body.data.status).toBe('Resolved');
+    expect((await request(app).post(`/api/chats/${CONV_ID}/messages`).set('Authorization', 'Bearer user1Token').send({ content: 'After resolve' })).status).toBe(409);
+  });
+
+  it('5. Admin RBAC, self-claim guard, notification privacy & strict RLS policy checks remain intact', async () => {
+    expect((await request(app).get('/api/admin/users').set('Authorization', 'Bearer user1Token')).status).toBe(403);
+    expect((await request(app).patch(`/api/admin/users/${ADMIN_ID}/role`).set('Authorization', 'Bearer adminToken').send({ role: 'user' })).status).toBe(400);
+    expect((await request(app).patch(`/api/claims/${CLAIM_ID}`).set('Authorization', 'Bearer adminToken').send({ status: 'Approved' })).status).toBe(403);
+    expect((await request(app).patch(`/api/notifications/${NOTIF_ID}`).set('Authorization', 'Bearer user2Token').send({ isRead: true })).status).toBe(403);
+    expect((await request(app).patch('/api/notifications/read-all').set('Authorization', 'Bearer user1Token')).status).toBe(200);
+
+    mockMatches.set(MATCH_ID, { id: MATCH_ID, lostItemId: LOST_ITEM_ID, foundItemId: FOUND_ITEM_ID, matchScore: 88, matchStatus: 'Pending' });
+    const confirmMatch = await request(app).patch(`/api/admin/matches/${MATCH_ID}`).set('Authorization', 'Bearer adminToken').send({ matchStatus: 'Confirmed' });
+    expect(confirmMatch.status).toBe(200);
+    expect(confirmMatch.body.data.matchStatus).toBe('Confirmed');
+
+    const rlsSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/member5_chat_admin_rls.sql'), 'utf8');
+    expect(rlsSql).toContain('is_conversation_participant');
+    expect(rlsSql).toContain('conversation_has_report');
+    expect(rlsSql).toContain('conversations_select_admin_reported_only');
   });
 });

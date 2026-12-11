@@ -1,0 +1,10 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# SPA client-side routing fallback (allows /auth/confirm, /reset-password, /chats, /admin, /item/:id)
+# Netlify serves existing files under dist/ (like /assets/*) before applying status = 200 rewrites.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
